@@ -1,0 +1,27 @@
+{
+  "format": "autotask/v2",
+  "task": {
+    "name": "演练 · 发送日报事件",
+    "notes": "仅发送本机事件。保存后点击播放按钮，可覆盖 team 参数。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual",
+      "zone": "Asia/Shanghai"
+    },
+    "params": {
+      "team": "示例小组"
+    },
+    "action": {
+      "type": "event",
+      "event": {
+        "name": "demo.ready",
+        "data": "{{team}} {{date}}"
+      }
+    },
+    "policy": {
+      "timeout": 10,
+      "retries": 0,
+      "backoff": 3
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "format": "autotask/v2",
+  "task": {
+    "name": "按版本下载文件",
+    "notes": "核对下载地址后，先启用此订阅任务，再运行查询任务。下游只用版本字段作为查询参数。",
+    "enabled": false,
+    "trigger": {
+      "type": "event",
+      "event": "version.ready",
+      "zone": "Asia/Shanghai"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/archive?version={{url:event_data}}"
+      },
+      "output": {
+        "type": "file",
+        "saveAs": "release-{{run_id}}.zip",
+        "maxMB": 512,
+        "connections": 4,
+        "chunkMB": 4,
+        "partRetries": 2
+      }
+    },
+    "policy": {
+      "timeout": 1200,
+      "retries": 0,
+      "backoff": 3
+    }
+  }
+}

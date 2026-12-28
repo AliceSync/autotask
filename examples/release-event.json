@@ -1,0 +1,19 @@
+{
+  "format": "autotask/v2",
+  "task": {
+    "name": "接收新增版本数量",
+    "enabled": false,
+    "notes": "订阅 releases.new，转发数量给本机命名事件。该示例无网络与本机指令。",
+    "trigger": {
+      "type": "event",
+      "event": "releases.new"
+    },
+    "action": {
+      "type": "event",
+      "event": {
+        "name": "demo.releases",
+        "data": "新增 {{event_data}} 个版本"
+      }
+    }
+  }
+}

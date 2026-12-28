@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>AutoTask · 自动化任务控制台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <noscript>本机控制台需要浏览器启用 JavaScript。</noscript>
+  <main id="gate" class="gate" hidden>
+    <form id="login" class="login">
+      <div class="brand"><img src="/favicon.svg" alt="" width="38" height="38">AutoTask</div>
+      <div class="login-art" id="loginArt"></div>
+      <h1>连接本机控制台</h1>
+      <p>输入启动终端里的访问密钥，或粘贴完整登录链接。</p>
+      <label for="token">访问密钥</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="请输入访问密钥" required>
+      <div class="error" id="loginError" role="alert"></div>
+      <button class="btn primary wide" type="submit">进入控制台 <span data-icon="arrowRight"></span></button>
+      <small><span data-icon="shield"></span>仅连接本机 <span id="address"></span></small>
+    </form>
+  </main>
+  <div id="shell" class="layout" hidden>
+    <button id="scrim" aria-label="收起导航" data-act="menu"></button>
+    <aside id="side">
+      <a class="brand" href="#tasks" aria-label="AutoTask 首页"><img src="/favicon.svg" alt="" width="36" height="36">AutoTask</a>
+      <nav aria-label="主导航" id="nav"></nav>
+      <div class="side-end">
+        <button data-act="help"><span data-icon="book"></span>使用指南</button>
+        <a href="#settings" data-page="settings"><span data-icon="settings"></span>实例设置</a>
+        <div class="instance">
+          <div class="instance-icon"><span data-icon="server"></span><i></i></div>
+          <div><strong>本机实例</strong><small id="version"></small></div>
+          <button class="icon-btn" title="退出登录" aria-label="退出登录" data-act="logout"><span data-icon="logout"></span></button>
+        </div>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="bar">
+        <button class="icon-btn menu-btn" data-act="menu" aria-label="切换侧栏" title="切换侧栏"><span data-icon="panel"></span></button>
+        <span class="divider"></span>
+        <div class="crumb">工作空间 <span data-icon="chevron"></span> <strong id="crumb"></strong></div>
+        <div class="grow"></div>
+        <div class="clock"><span data-icon="clock"></span><time id="clock"></time></div>
+        <span class="divider"></span>
+        <button id="scheduler" data-act="pause"></button>
+      </header>
+      <main class="content" id="content">
+        <div class="warning" id="notice" role="alert" hidden></div>
+        <div id="stage"></div>
+      </main>
+    </div>
+  </div>
+  <dialog id="modal" aria-labelledby="modalTitle"></dialog>
+  <dialog id="overlay" aria-labelledby="overlayTitle"></dialog>
+  <dialog id="confirm" aria-labelledby="confirmTitle"></dialog>
+  <div id="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

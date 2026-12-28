@@ -1,0 +1,29 @@
+{
+  "format": "autotask/v2",
+  "task": {
+    "name": "接口响应归档",
+    "notes": "每晚保存独立版本和校验清单。请先核对服务和磁盘容量。",
+    "enabled": false,
+    "trigger": {
+      "type": "daily",
+      "clock": "21:00",
+      "zone": "Asia/Shanghai"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/data.json",
+        "expect": "200"
+      },
+      "output": {
+        "type": "archive",
+        "maxMB": 128,
+        "keep": 0
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

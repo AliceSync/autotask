@@ -1,0 +1,36 @@
+{
+  "format": "autotask/v2",
+  "task": {
+    "name": "Bitwarden-go 密文备份",
+    "notes": "请核对自托管服务的完整备份地址，手动选择签名密钥。默认保留全部版本。",
+    "enabled": false,
+    "trigger": {
+      "type": "interval",
+      "every": 1800,
+      "zone": "Asia/Shanghai"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://vault.example.invalid/api/backup",
+        "expect": "200",
+        "tls": "standard"
+      },
+      "auth": {
+        "type": "bitwarden-go",
+        "secretRef": "{{secret.BW_BACKUP}}"
+      },
+      "output": {
+        "type": "archive",
+        "maxMB": 128,
+        "keep": 0
+      }
+    },
+    "policy": {
+      "timeout": 300,
+      "retries": 2,
+      "backoff": 30
+    }
+  }
+}

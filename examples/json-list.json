@@ -1,0 +1,41 @@
+{
+  "format": "autotask/v2",
+  "task": {
+    "name": "版本更新订阅",
+    "notes": "使用 JSON Pointer 映射列表。首次仅记住当前版本，之后有新版本时通知数量。",
+    "enabled": false,
+    "trigger": {
+      "type": "interval",
+      "every": 3600,
+      "zone": "Asia/Shanghai"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/releases.json",
+        "expect": "200"
+      },
+      "processor": {
+        "type": "json-list",
+        "items": "/data/items",
+        "id": "/id",
+        "title": "/title",
+        "url": "/url",
+        "published": "/published",
+        "summary": "/summary",
+        "attachment": "/attachment"
+      },
+      "output": {
+        "type": "inbox",
+        "baseline": true,
+        "firstLimit": 20
+      }
+    },
+    "policy": {
+      "timeout": 60,
+      "successEvent": "releases.new",
+      "successData": "count"
+    }
+  }
+}

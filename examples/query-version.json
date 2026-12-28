@@ -1,0 +1,32 @@
+{
+  "format": "autotask/v2",
+  "task": {
+    "name": "查询最新文件版本",
+    "notes": "首次查到版本或 /data/version 变化时，通知订阅 version.ready 的任务。请先核对下游服务。",
+    "enabled": false,
+    "trigger": {
+      "type": "daily",
+      "clock": "07:00",
+      "zone": "Asia/Shanghai"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/metadata"
+      },
+      "output": {
+        "type": "response"
+      }
+    },
+    "policy": {
+      "timeout": 60,
+      "retries": 0,
+      "backoff": 3,
+      "successEvent": "version.ready",
+      "successData": "json",
+      "jsonPointer": "/data/version",
+      "onlyOnChange": true
+    }
+  }
+}

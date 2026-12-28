@@ -1,0 +1,25 @@
+{
+  "format": "autotask/v2",
+  "task": {
+    "name": "演练 · 接收日报事件",
+    "notes": "复核后启用此订阅。收到 demo.ready 后发出 demo.finished。",
+    "enabled": false,
+    "trigger": {
+      "type": "event",
+      "event": "demo.ready",
+      "zone": "Asia/Shanghai"
+    },
+    "action": {
+      "type": "event",
+      "event": {
+        "name": "demo.finished",
+        "data": "{{event_data}}"
+      }
+    },
+    "policy": {
+      "timeout": 10,
+      "retries": 0,
+      "backoff": 3
+    }
+  }
+}

@@ -10,10 +10,11 @@ import (
 	"net/http"
 	"strings"
 
+	"autotask/internal/buildinfo"
 	"autotask/internal/plan"
 )
 
-const userAgent = "AutoTask/2.2"
+var userAgent = buildinfo.UserAgent
 
 func (r Runner) request(ctx context.Context, a plan.Action) (Result, error) {
 	var out Result

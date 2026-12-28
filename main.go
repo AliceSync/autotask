@@ -18,12 +18,13 @@ import (
 	"syscall"
 	"time"
 
+	"autotask/internal/buildinfo"
 	"autotask/internal/core"
 	"autotask/internal/run"
 	"autotask/internal/web"
 )
 
-const version = "2.2.0"
+var version = buildinfo.Version
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

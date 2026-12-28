@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-**从源码构建**需要 Linux 和 Go 1.25 或更高版本。标准版只用 Go 标准库。使用已解压的 Linux amd64 发行包可跳过构建。
+从 GitHub Releases 下载对应的 Linux 发行包（amd64 或 arm64），解压后可直接启动。**从源码构建**需要 Linux 和 Go 1.25 或更高版本，标准版只用 Go 标准库。
 
 ```sh
 ./build.sh
@@ -42,6 +42,6 @@
 
 - 本机程序、回环代理和私网访问默认关闭。可在「实例设置 → 运行权限」调整，保存后立即对实例生效。**管理员可以开启本机执行，子进程具有当前系统账户的权限。** 请用普通账户运行，勿公开管理端口。
 - 需要 Chrome、Firefox 或 Safari 的 TLS ClientHello 配置时，使用 `./bin/autotask-utls`。从源码运行 `./build.sh utls` 需要 Go 1.27 或更高版本，以及本机已缓存的锁定模块。构建脚本不会下载依赖。
-- [启动参数、数据与恢复](docs/OPERATIONS.md) · [管理 API](docs/API.md) · [安全说明](SECURITY.md) · [贡献与检查](CONTRIBUTING.md)
+- [启动参数、数据与恢复](docs/OPERATIONS.md) · [管理 API](docs/API.md) · [安全说明](SECURITY.md) · [贡献与检查](CONTRIBUTING.md) · [手动发布 RC 和正式版](docs/VERIFICATION.md)
 
 项目代码采用 [MIT 许可](LICENSE)。分发二进制时请附带[第三方许可声明](THIRD_PARTY_NOTICES.md)。

@@ -17,6 +17,8 @@
 | 位置 | 职责 |
 | --- | --- |
 | `main.go` | 命令行、监听、访问密钥和停止流程 |
+| `internal/buildinfo`、`cmd/release-version` | 内嵌版本、RC 序号和正式版选版规则 |
+| `.github/workflows/release.yml`、`scripts/package-release.sh` | 手动发布、离线测试和打包 |
 | `internal/plan` | 任务字段、校验、变量、触发器和签名规则 |
 | `internal/capture`、`internal/jsondata`、`internal/entries` | 静态抓包解析、JSON 处理和订阅解析 |
 | `internal/core` | 调度、队列、权限、实例设置、密钥和持久化 |

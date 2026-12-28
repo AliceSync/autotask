@@ -130,7 +130,7 @@ func TestJournalRollAndInterruptedExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.lock.Close()
-	e, err := Open(path, 1, false, false)
+	e, err := Open(path, Options{Limits: Limits{Workers: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

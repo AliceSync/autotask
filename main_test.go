@@ -120,7 +120,7 @@ func TestListenerLifecycle(t *testing.T) {
 	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
-	e, err := core.Open(dir, 1, false, false)
+	e, err := core.Open(dir, core.Options{Limits: core.Limits{Workers: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,5 @@
 {
-  "format": "autotask/v2",
+  "format": "autotask/v3",
   "task": {
     "name": "按版本下载文件",
     "notes": "核对下载地址后，先启用此订阅任务，再运行查询任务。下游只用版本字段作为查询参数。",

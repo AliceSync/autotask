@@ -1,15 +1,21 @@
 import { $, $$, esc, icon, types, triggers, statuses, sources, typeIcon, statusBadge, format, duration, schedule, zone, options, iconBtn, toast, modal, cancelBtn, ask, guarded, copyText, artwork } from './ui.js';
-import { editor, capture, loadDefinition, template } from './editor.js';
+import { editor, capture, loadDefinition, template, copyName } from './editor.js';
 
+import { showRun } from './run.js';
 import { renderInbox } from './subscriptions.js';
+
+import {renderNetwork,deliveryDetails,deliverySummary} from './notifications.js';
+import {authTypes} from './credentials.js';
+import {catalog} from './templates.js';
+import {permissionPanel,showPermissions,changePermission,syncPermissions} from './permissions.js';
 
 let focusSource='';
 const pages = {
   tasks:['任务总览','grid'], history:['运行历史','history'], inbox:['订阅收件箱','inbox'], events:['事件中心','event'],
-  secrets:['密钥管理','key'], templates:['任务模板','templates'], settings:['实例设置','settings']
+  secrets:['密钥管理','key'], network:['网络与通知','send'], templates:['任务模板','templates'], settings:['实例设置','settings']
 };
 const navLink = page => `<a href="#${page}" data-page="${page}">${icon(pages[page][1],19)}${pages[page][0]}${page==='inbox'?'<span id="unreadBadge" hidden></span>':''}</a>`;
-const filters = {task:'all', type:'', q:'', status:'', source:'', runQuery:'', taskId:'', page:0, historyPage:0};
+const filters = {task:'all', health:'', order:'created', type:'', q:'', status:'', source:'', runQuery:'', taskId:'', page:0, historyPage:0};
 let session = sessionStorage.getItem('autotask-session') || '';
 let page='tasks', state=null, tag='', loggedIn=false, pending=null, revision=0;
 let activeRecord='', lag=0;
@@ -18,7 +24,7 @@ const ctx={
   api, refresh:()=>refresh(true), get state(){return state},
   newSecret:callback=>secretForm('', $('#overlay'), callback),
   showNew(){
-    Object.assign(filters,{task:'all',type:'',q:'',page:0});
+    Object.assign(filters,{task:'all',type:'',q:'',health:'',order:'created',page:0});
     if(page!=='tasks')location.hash='tasks';
     else if(state)dashboard();
   }
@@ -33,7 +39,7 @@ const label=(txt,val)=>`<div class="datum"><span>${esc(txt)}</span><strong>${esc
 $$('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon,el.closest('.side-end')?19:17));
 $('#address').textContent=location.host;
 $('#loginArt').innerHTML=artwork();
-$('#nav').innerHTML=`<span class="nav-title">工作空间</span>${['tasks','history','inbox','events','secrets'].map(navLink).join('')}
+$('#nav').innerHTML=`<span class="nav-title">工作空间</span>${['tasks','history','inbox','events','secrets','network'].map(navLink).join('')}
   <span class="nav-title">工具</span>${navLink('templates')}
   <button data-act="import">${icon('upload',19)}抓包导入</button>
   <button data-act="definition">${icon('file',19)}导入任务</button>`;
@@ -62,7 +68,7 @@ async function api(path,method='GET',data,plain=false) {
   let body;
   if(method!=='GET'){
     headers['Content-Type']=plain?'text/plain; charset=UTF-8':'application/json';
-    body=plain?data:JSON.stringify(data??{});
+    body=plain||data instanceof Uint8Array?data:JSON.stringify(data??{});
   }
   if(path==='/state' && tag) headers['If-None-Match']=tag;
   let res;
@@ -70,10 +76,14 @@ async function api(path,method='GET',data,plain=false) {
     res=await fetch('/api'+path,{method,headers,body,credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(path.endsWith('/verify')?128000:25000)});
   }catch{throw new Error('无法连接本机服务，请检查 AutoTask 是否仍在运行')}
   if(res.status===304) return null;
-  const value=await res.json().catch(()=>({error:'本机服务返回了无法识别的内容'}));
+  let value;
+  try{value=await res.json()}catch{
+    if(res.status===401&&path!=='/login')lock('会话已结束，请重新登录');
+    throw new Error('服务返回的数据不完整，请刷新后核对操作结果');
+  }
   if(!res.ok){
     if(res.status===401 && path!=='/login') lock(value.error);
-    throw new Error(value.error || '操作未完成');
+    throw Object.assign(new Error(value.error || '操作未完成'),{status:res.status});
   }
   if(path==='/state' && session) tag=res.headers.get('ETag')||'';
   return value;
@@ -98,7 +108,10 @@ function clock() {
   if(!loggedIn) return;
   $$('[data-elapsed]').forEach(node=>{
     const rec=state.runs.find(r=>r.id===node.dataset.elapsed);
-    if(rec) node.textContent=duration(rec);
+    if(rec) node.textContent=duration(rec,now);
+  });
+  $$('[data-retry]').forEach(node=>{
+    node.textContent=retryTime(node.dataset.retry,now);
   });
 }
 async function refresh(force=false) {
@@ -113,6 +126,7 @@ async function refresh(force=false) {
     try{
       const value=await api('/state');
       if(gen!==revision || !session) return;
+      const permissionsChanged=value&&value.capabilities.revision!==state?.capabilities.revision;
       if(value){
         state=value;
         lag=new Date(state.now).getTime()-Date.now();
@@ -122,6 +136,7 @@ async function refresh(force=false) {
       loggedIn=true;gate.hidden=true;shell.hidden=false;
       if(first) navigate();
       else if(value || force) render(true);
+      if(permissionsChanged)syncPermissions(state.capabilities);
       updateBar();
       if(activeRecord && dialog.open && value) await loadRecord(activeRecord,true);
     }catch(err) {
@@ -140,7 +155,7 @@ function updateBar() {
   s.className=state.paused?'paused':'';
   s.title=state.paused?'恢复调度':'暂停调度';
   s.innerHTML=`<i></i>${state.paused?'调度已暂停':'调度运行中'}${icon(state.paused?'play':'pause',14)}`;
-  $('#version').textContent='v'+state.version+(state.capabilities.utls?' · uTLS':' · 标准版');
+  $('#version').textContent='v'+state.version+(state.capabilities.utlsBuilt?' · uTLS':' · 标准版');
   const notice=$('#notice');
   notice.hidden=!(state.fault||state.paused);
   notice.textContent=state.fault?'保存状态失败，调度已受限。请检查磁盘空间和数据目录权限。':
@@ -165,6 +180,7 @@ function navigate(){
 window.addEventListener('hashchange',navigate);
 function render(update) {
   if(!state) return;
+  if(update&&page==='templates'&&$('#templateQuery'))return;
   if(update && page==='tasks' && $('#taskTable')){
     $('#stats').innerHTML=stats();
     taskTable();
@@ -186,8 +202,9 @@ function render(update) {
       focusSource='';break;
     case 'events':eventsView();break;
     case 'secrets':secretsView();break;
+    case 'network':renderNetwork(ctx,stage,title('网络与通知'));break;
     case 'templates':templatesView();break;
-    case 'settings':settingsView();break;
+    case 'settings':settingsView(update);break;
   }
 }
 function stats() {
@@ -196,7 +213,7 @@ function stats() {
   const cards=[
     ['全部任务',state.tasks.length,'layers','blue','当前保存的全部任务'],
     ['自动执行',state.tasks.filter(t=>t.enabled).length,'calendar','violet','已开启定时或事件触发的任务'],
-    ['运行中',state.runs.filter(r=>r.status==='running'||r.status==='retrying').length,'pulse','amber','包含等待重试的任务'],
+    ['运行中',state.running,'pulse','amber','当前占用任务名额的操作，不含排队和等待重试'],
     ['成功率',recent.length?Math.round(completed/recent.length*100)+'%':'—','success','green','最近保留记录中，过去 24 小时成功次数占成功、失败和超时总次数的比例']
   ];
   return cards.map(([name,n,pic,color,tip])=>`<div class="metric card" title="${tip}">
@@ -218,8 +235,13 @@ function dashboard(){
       ${searchBox('q','搜索任务',filters.q)}
       <label class="filter">${icon('filter',16)}<select id="typeFilter" aria-label="按操作类型筛选">${options({'':'全部类型',...Object.fromEntries(Object.entries(types).map(([k,a])=>[k,a[0]]))},filters.type)}</select>${icon('down',14)}</label>
     </div></div>
+    <div class="task-tools" id="taskTools" hidden>
+      <div id="healthFilters" class="health-filters" aria-label="按执行状态筛选"></div>
+      <label class="task-order">排序<select aria-label="任务排序" id="taskOrder">${options({created:'最新添加',due:'下次执行',updated:'最近修改',name:'任务名称'},filters.order)}</select></label>
+    </div>
     <div id="taskTable"></div>
   </section>${quickCreate()}`;
+  $('#taskOrder').onchange=ev=>{filters.order=ev.target.value;filters.page=0;taskTable()};
   $('#q').oninput=ev=>{filters.q=ev.target.value;filters.page=0;taskTable()};
   $('#typeFilter').onchange=ev=>{filters.type=ev.target.value;filters.page=0;taskTable()};
   taskTable();
@@ -238,12 +260,36 @@ function taskTable(){
   const q=filters.q.trim().toLowerCase();
   const tabs=[['all','全部任务'],['on','已启用'],['off','未启用']];
   $('#taskTabs').innerHTML=tabs.map(([k,label])=>`<button data-act="filter" data-id="${k}" class="${filters.task===k?'selected':''}">${label}${k==='all'?`<b>${state.tasks.length}</b>`:''}</button>`).join('');
-  const visible=state.tasks.filter(t=>(!filters.type||filters.type===t.type) && (filters.task==='all'||t.enabled===(filters.task==='on')) && (!q||[t.name,t.notes,schedule(t.trigger),types[t.type][0]].join(' ').toLowerCase().includes(q)));
+  const latest=new Map(),busy=new Map();
+  for(const rec of state.runs){
+    if(!latest.has(rec.taskId))latest.set(rec.taskId,rec);
+    if(!rec.ended)busy.set(rec.taskId,rec);
+  }
+  const groups={
+    busy:['进行中',t=>busy.has(t.id)],
+    retry:['等待重试',t=>busy.get(t.id)?.status==='retrying'],
+    blocked:['需配置',t=>!!t.blocked],
+    failed:['最近异常',t=>!busy.has(t.id)&&['failed','timeout','interrupted'].includes(latest.get(t.id)?.status)]
+  };
+  const matches=state.tasks.filter(t=>(!filters.type||filters.type===t.type) && (filters.task==='all'||t.enabled===(filters.task==='on')) && (!q||[t.name,t.notes,schedule(t.trigger),types[t.type][0]].join(' ').toLowerCase().includes(q)));
+  $('#taskTools').hidden=!state.tasks.length;
+  const chips=Object.entries(groups).map(([id,[name,match]])=>{
+    const count=matches.filter(match).length,on=filters.health===id;
+    if(!count&&!on)return '';
+    return `<button class="health-chip ${id}" aria-pressed="${on}" data-act="health" data-id="${id}">${name}<b>${count}</b>${on?icon('close',13):''}</button>`;
+  }).join('');
+  $('#healthFilters').innerHTML=chips||`<span class="hint">共 ${matches.length} 项任务</span>`;
+  const visible=filters.health?matches.filter(groups[filters.health][1]):matches;
+  if(filters.order==='due'){
+    const time=t=>t.next&&t.enabled&&!t.blocked?Date.parse(t.next):Infinity;
+    visible.sort((a,b)=>time(a)-time(b));
+  }else if(filters.order==='updated')visible.sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated));
+  else if(filters.order==='name')visible.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true}));
   const root=$('#taskTable');
   if(!state.tasks.length){root.innerHTML=empty('还没有任务','从下方选择一种操作，或新建任务并设置执行计划。',btn('new','创建第一个任务','plus',true));return}
   if(!visible.length){root.innerHTML=empty('没有匹配的任务','试试其他关键字，或清除当前筛选条件。',btn('reset','清除筛选'),'search');return}
   const [rows,pager]=paginate(visible,'page',12);
-  root.innerHTML=`<div class="table-scroll"><table class="tasks"><thead><tr><th>任务名称</th><th>触发计划</th><th>下次执行</th><th>最近结果</th><th>启用</th><th class="right">操作</th></tr></thead><tbody>${rows.map(taskRow).join('')}</tbody></table></div>${pager}`;
+  root.innerHTML=`<div class="table-scroll"><table class="tasks"><thead><tr><th>任务名称</th><th>触发计划</th><th>下次执行</th><th>最近结果</th><th>启用</th><th class="right">操作</th></tr></thead><tbody>${rows.map(t=>taskRow(t,busy.get(t.id),latest.get(t.id))).join('')}</tbody></table></div>${pager}`;
 }
 function readableSize(value){
   const bytes=Math.max(0,Number(value)||0);
@@ -251,37 +297,47 @@ function readableSize(value){
   return (bytes/1024**index).toLocaleString('zh-CN',{maximumFractionDigits:2})+' '+['B','KiB','MiB','GiB'][index];
 }
 function transferLabel(p){
+  if(p.mode==='request')return '发起请求';
   if(p.mode==='clock')return '正在对时';
   if(p.mode==='probe')return '探测分片';
   if(p.total>0)return Math.min(100,Math.floor(p.received*100/p.total))+'%';
   return readableSize(p.received);
 }
+function retryTime(date,now=Date.now()+lag){
+  const seconds=Math.ceil((Date.parse(date)-Number(now))/1000);
+  if(seconds<=0)return '等待名额';
+  return seconds>=60?Math.floor(seconds/60)+' 分 '+seconds%60+' 秒后':seconds+' 秒后';
+}
+function retryLabel(r){
+  return r.retryAt?`<small class="retry-time digits" data-retry="${esc(r.retryAt)}" title="最早重试时间 ${format(r.retryAt,true)}">${retryTime(r.retryAt)}</small>`:'';
+}
 function taskStatus(rec){
   const p=rec.result?.transfer;
-  return statusBadge(rec.status)+(p&&rec.status==='running'?`<small class="mini-progress">${esc(transferLabel(p))}</small>`:'');
+  return statusBadge(rec.status)+retryLabel(rec)+(p&&rec.status==='running'?`<small class="mini-progress">${esc(transferLabel(p))}</small>`:'')+deliverySummary(rec);
 }
 function transferDetails(rec){
   const p=rec.result?.transfer;
   if(!p)return '';
-  const title={probe:'分片探测',parts:'分片下载',single:'单连接下载',backup:'密文归档',archive:'版本归档',clock:'服务端对时'}[p.mode]||'传输进度';
+  const title={request:'发起下载请求',probe:'分片探测',parts:'分片下载',single:'单连接下载',archive:'版本归档',clock:'服务端对时'}[p.mode]||'传输进度';
   const total=p.total?'/ '+readableSize(p.total):'';
   const done=rec.status==='success';
   const percent=p.total ? Math.min(100,Math.floor(p.received*100/p.total)) : done ? 100 : 0;
   const stats=p.mode==='parts'?`已完成 ${p.completed} / ${p.parts} 片${p.reused?` · 复用 ${p.reused} 片`:''} · 重试 ${p.retries} 次`:'';
-  const usage=`${!rec.ended?'当前 '+p.active+' 条 · ':''}峰值 ${p.peak} 条连接`;
+  const usage=`${!rec.ended?'当前 '+p.active+' · ':''}峰值并发 ${p.peak}`;
+  const rate=p.requestsPerSecond ? `平均 ${p.requestsPerSecond<0.01?'不足 0.01':p.requestsPerSecond.toFixed(2)} 次/秒` : '统计时长不足 1 秒';
   return `<section class="transfer-box transfer-detail">
-    <div class="field-head"><strong>${icon(['backup','archive'].includes(p.mode)?'backup':'download',17)} ${title}</strong>
+    <div class="field-head"><strong>${icon(p.mode==='archive'?'archive':'download',17)} ${title}</strong>
       <span class="digits">${done?'已完成':rec.ended?'已停止':esc(transferLabel(p))}</span></div>
     <progress aria-label="接收进度" max="100" ${p.total||rec.ended?'value="'+percent+'"':''}></progress>
     <div class="transfer-stats digits"><span>${readableSize(p.received)} ${total}</span><span>${usage}</span></div>
+    ${p.requests?hint(`本次尝试共发起 ${p.requests} 次请求 · ${rate}`):''}
     ${stats?hint(stats):''}
     ${p.fallback?hint(p.fallback):''}
-    ${(rec.type==='backup'||rec.result.file?.endsWith('/backup.bwenc'))&&done?hint('已保存密文和 SHA-256 清单。未解密或验证密码库内容。'):''}
+
   </section>`;
 }
-function taskRow(t){
-  const last=state.runs.find(r=>r.taskId===t.id);
-  const running=active(t.id), disabled=t.trigger.type==='manual';
+function taskRow(t,running,recent){
+  const last=running||recent, disabled=t.trigger.type==='manual';
   const next=t.blocked?'需要配置':t.next?format(t.next):t.enabled&&t.trigger.type==='event'?'等待事件':!disabled?'未启用':'—';
   return `<tr>
     <td><button class="row-name" data-act="edit" data-id="${esc(t.id)}" title="${esc(t.notes||t.name)}">${typeIcon(t.type)}<span><strong>${esc(t.name)}</strong><small>${t.destination==='archive'?'版本归档':types[t.type][0]}${t.unread?' · '+t.unread+' 未读':''}${t.checkpoint?' · 有续传缓存':''}</small></span></button></td>
@@ -321,25 +377,54 @@ function runTable(){
       empty('暂无运行记录','任务提交后，可在这里追踪执行过程。','', 'history');
   $('#runTable').innerHTML=filter+body;
 }
+function retryHistory(log){
+  if(!log?.length)return '';
+  const rows=log.map((v,i)=>{
+    const outcome=[v.timeout?'超时':'失败'];
+    if(v.httpStatus)outcome.push('HTTP '+v.httpStatus);
+    if(v.exitCode)outcome.push('退出码 '+v.exitCode);
+    const elapsed=v.durationMs<1000?v.durationMs+' ms':(v.durationMs/1000).toFixed(1)+' 秒';
+    return `<li><strong>第 ${i+1} 次 · ${esc(outcome.join(' · '))}</strong>
+      <span>${format(v.started,true)} · 用时 ${elapsed} · 计划等待 ${v.wait} 秒</span></li>`;
+  });
+  return `<section class="attempt-history"><h3>${icon('history',16)}重试前的尝试</h3><ol>${rows.join('')}</ol></section>`;
+}
+function linkedRuns(r,children){
+  if(!r.parentId&&!children.length)return '';
+  const parent=state.runs.find(item=>item.id===r.parentId);
+  const link=(relative,caption)=>`<button class="linked-run" data-act="record" data-id="${esc(relative.id)}">
+      <span><small>${esc(caption)}</small><b>${esc(relative.name)}</b></span>
+      ${statusBadge(relative.status)}${icon('arrowRight',15)}</button>`;
+  const source=parent?link(parent,'查看上游执行 · '+r.eventName):r.parentId?hint('上游已超出保留的历史范围。'):'';
+  const list=children.map(child=>link(child,'下游 · '+child.eventName)).join('');
+  return `<section class="run-links"><h3>${icon('event',16)}关联执行</h3>${source}${list}</section>`;
+}
+let recordRequest=0;
 async function loadRecord(id,update=false) {
+  const request=update?recordRequest:++recordRequest;
+  const opener=dialog.open?$('.modal-head',dialog):null;
   const r=await api('/runs/'+encodeURIComponent(id));
+  if(!loggedIn||request!==recordRequest||dialog.open&&$('#editor,[data-draft]',dialog))return;
+  if(!update&&(opener?(!opener.isConnected||!dialog.open):dialog.open))return;
   if(update && (activeRecord!==id || !dialog.open)) return;
   const v=r.result;
+  const children=state.runs.filter(c=>c.parentId===id).sort((a,b)=>Date.parse(a.queued)-Date.parse(b.queued));
   const fields=label('触发来源',sources[r.source]+(r.eventName?' · '+r.eventName:''))+label('任务版本','v'+r.revision)+
     label('提交时间',format(r.queued,true))+label('尝试次数',r.attempts)+label('开始时间',format(r.started,true))+label('结束时间',format(r.ended,true))+
-    label('耗时',duration(r))+(v.httpStatus?label('HTTP',v.protocol+' · '+v.httpStatus):'')+(v.exitCode!=null?label('退出码',v.exitCode):'')+
+    (r.started&&!r.ended?`<div class="datum"><span>耗时</span><strong data-elapsed="${esc(r.id)}">${duration(r,Date.now()+lag)}</strong></div>`:label('耗时',duration(r)))+(v.httpStatus?label('HTTP',v.protocol+' · '+v.httpStatus):'')+(v.exitCode!=null?label('退出码',v.exitCode):'')+
     (v.file?label('文件大小',readableSize(v.size)):'');
   const body=`<div class="modal-body stack">
     <div class="summary-line">${typeIcon(r.type)}<strong>${esc(r.name)}</strong>${statusBadge(r.status)}</div>
-    ${transferDetails(r)}
+    ${r.retryAt?`<div class="retry-info">${icon('clock',18)}<div><strong>第 ${r.attempts+1} 次尝试 ${retryLabel(r)}</strong><small>最早于 ${format(r.retryAt,true)} 重试。等待期间不占并发名额。</small></div></div>`:''}
+    ${transferDetails(r)}${deliveryDetails(r)}
     ${v.subscription?`<div class="transfer-box"><div class="field-head"><strong>${icon('subscription',16)} ${esc(v.subscription.format)}</strong>
       <button class="text-btn" data-act="readFeed" data-id="${esc(r.taskId)}">查看收件箱 ${icon('arrowRight',15)}</button></div>
       ${hint(v.subscription.unchanged?'来源未更新，未重复获取正文':`读取 ${v.subscription.total} 条 · 同批重复 ${v.subscription.duplicates} 条 · 匹配 ${v.subscription.matched} 条 · 收录 ${v.subscription.added} 条`)}
     </div>`:''}
     <div class="data-grid">${fields}</div>
-    ${v.file?`<div class="result-block"><small>已保存文件</small><code>${esc(state.directory+'/'+(v.file.startsWith('backups/')?'':'downloads/')+v.file)}</code></div>`:''}
+    ${v.file?`<div class="result-block"><small>已保存文件</small><code>${esc(state.directory+'/'+(v.file.startsWith('archives/')?'':'downloads/')+v.file)}</code></div>`:''}
     <div class="result-block"><small>运行 ID</small><code>${esc(r.id)}</code></div>
-    ${r.parentId?`<button class="text-btn align-start" data-act="record" data-id="${esc(r.parentId)}">查看上游执行 ${icon('upRight',14)}</button>`:''}
+    ${retryHistory(r.retryLog)}${linkedRuns(r,children)}
     ${r.error?`<div class="warning">${esc(r.error)}</div>`:''}
     ${v.summary?`<p class="result-block">${esc(v.summary)}</p>`:''}
     ${v.sha256?`<div class="result-block"><small>SHA-256</small><code>${esc(v.sha256)}</code>
@@ -348,11 +433,19 @@ async function loadRecord(id,update=false) {
   </div>`;
   const foot=`<button data-dismiss class="btn">关闭</button>${!r.ended?btn('cancel','取消运行','stop',false,r.id):taskById(r.taskId)?btn('run','运行当前版本','play',true,r.taskId):''}`;
   if(update){
-    $('.modal-body',dialog).outerHTML=body;
-    $('.modal-foot',dialog).innerHTML=foot;
-    $('[data-dismiss]', $('.modal-foot',dialog)).onclick=()=>dialog.close();
+    const panel=$('.modal-body',dialog),actions=$('.modal-foot',dialog);
+    const top=panel.scrollTop;
+    const focused=document.activeElement;
+    const act=dialog.contains(focused)?focused.dataset?.act:'';
+    const target=focused?.dataset?.id;
+    panel.outerHTML=body;
+    actions.innerHTML=foot;
+    $('.modal-body',dialog).scrollTop=top;
+    if(act)$$('[data-act]',dialog).find(b=>b.dataset.act===act&&b.dataset.id===target)?.focus({preventScroll:true});
   }else modal(dialog,'运行详情',body,foot,'medium');
-  activeRecord=r.ended?'':id;
+  // The detail request can outpace /state when an event fires immediately.
+  const pendingChildren=children.some(c=>!c.ended)||state.runs.some(c=>c.id===id&&!c.ended);
+  activeRecord=r.ended&&!pendingChildren&&!r.notifications?.deliveries.some(d=>d.state==='queued')?'':id;
 }
 function eventsView() {
   stage.innerHTML=title('事件中心')+`<div class="split">
@@ -396,47 +489,67 @@ function secretsView() {
     ${state.secrets.map(k=>`<tr><td>${esc(k)}</td><td><code>{{secret.${esc(k)}}}</code> ${iconBtn('copySecret','复制引用','copy',k)}</td><td><div class="row-actions">${iconBtn('secret','更新密钥','edit',k)}${iconBtn('dropSecret','删除密钥','trash',k)}</div></td></tr>`).join('')}</tbody></table></div>`:empty('还没有密钥','密钥值只可写入和替换，保存后无法从页面读回。',btn('secret','添加密钥','plus'),'key')}</section>`;
 }
 function secretForm(name='',target=dialog,onSave=null){
-  modal(target,name?'更新密钥':'添加密钥',`<form id="secretForm" class="modal-body stack" autocomplete="off">
+  modal(target,name?'更新密钥':'添加密钥',`<form id="secretForm" data-draft class="modal-body stack" autocomplete="off">
     <label>密钥名称<input id="secretName" pattern="[A-Za-z_][A-Za-z0-9_]{0,47}" placeholder="例如 MY_API_KEY" value="${esc(name)}" ${name?'readonly':''} required></label>
     <label>密钥值<input id="secretValue" type="password" autocomplete="new-password" placeholder="保存后无法再次查看" required></label>
-    ${hint('如需在 Authorization 中使用 Bearer，请在请求头里写 Bearer {{secret.MY_API_KEY}}。')}
+    <label class="check"><input type="checkbox" id="pemValue">多行文本或 PEM · 明文输入</label>
+    <label hidden>多行密钥<textarea id="longSecret" class="mono" autocomplete="off" rows="6" spellcheck="false" disabled placeholder="粘贴包含首尾标记的 PEM 或其他多行内容"></textarea></label>
+    ${hint('在认证或代理选项中按名称选择。请为客户端证书和私钥分别保存一条密钥。')}
     </form>`,cancelBtn+'<button type="submit" form="secretForm" id="putSecret" class="btn primary">保存密钥</button>','small');
   target.addEventListener('close',()=>{
     if(!target.open)target.replaceChildren();
   },{once:true});
+  const single=$('#secretValue'),multi=$('#longSecret');
+  $('#pemValue').onchange=ev=>{
+    const more=ev.target.checked;
+    single.value=multi.value='';
+    single.required=!more;single.disabled=more;single.closest('label').hidden=more;
+    multi.required=more;multi.disabled=!more;multi.closest('label').hidden=!more;
+    (more?multi:single).focus();
+  };
   $('#secretForm').onsubmit=ev=>{
     ev.preventDefault();
     guarded($('#putSecret'),async()=>{
-      const key=$('#secretName').value.trim(), value=$('#secretValue').value;
+      const key=$('#secretName').value.trim(), value=multi.disabled?single.value:multi.value;
       if(state.secrets.includes(key) && !await ask('替换密钥','所有使用该密钥的任务将从下次运行开始使用新值。','替换'))return;
       await api('/secrets/'+encodeURIComponent(key),'PUT',{value});
-      $('#secretValue').value='';
+      single.value=multi.value='';
       target.close();await refresh(true);if(onSave)onSave(key);toast('密钥已保存');
     });
   };
 }
 
 function templatesView(){
-  const presets=[
-    ['split','download','大文件分片下载','自动检查 Range，默认 4 条连接、每片 4 MiB，失败可单片重试。'],
-    ['feed','subscription','订阅 RSS、Atom 和 JSON Feed','每 30 分钟检查新文章，首次收录前 20 条。可按关键词筛选。'],
-    ['list','subscription','订阅 JSON 列表','按字段路径读取版本列表，首次建立基准。有新版本时发送 releases.new 和新增数量。'],
-    ['archive','download','接口响应归档','每天 21:00 保存独立版本和校验清单。默认保留全部，支持按份数清理。'],
-    ['backup','download','Bitwarden-go 密文备份','每 30 分钟对时、签名并保存密文。请先设置你的 HTTPS 地址和备份密钥。'],
-    ['daily','http','工作日接口检查','周一至周五 09:00 发送 GET 请求，检查响应状态码。'],
-    ['report','download','每日文件下载','每天 18:00 下载文件，按日期命名并限制大小。'],
-    ['version','http','联动 1 · 查询版本','提取 /data/version。首次和版本变化时发送 version.ready 事件。'],
-    ['versionFile','download','联动 2 · 按版本下载','订阅 version.ready，将版本编码进下载地址。请先配置并启用此订阅。'],
-    ['json','http','发送 JSON 通知','使用参数填充 JSON 正文，手动发送 POST 请求。'],
-    ['event','event','定时发送事件','每小时触发 report.ready，联动已订阅的任务。'],
-    ['local','command','查看磁盘空间','通过独立参数调用本机 df，记录输出。'],
-    ['script','script','处理事件数据','订阅 report.ready，将事件数据作为独立位置参数。']
-  ];
+  const groups={'':'全部模板',auth:'认证与签名',download:'文件与归档',subscription:'订阅与解析',http:'网络请求',event:'事件联动',program:'本机程序'};
   stage.innerHTML=title('任务模板',btn('definition','导入任务','file'))+
-    `<div class="note">${icon('info',17)}模板只会打开编辑器，不会自动保存或执行。使用前请复核请求地址、指令和时间。</div>
-    <div class="template-grid">${presets.map(([id,type,name,desc])=>`<section class="card padded">
-      <div class="summary-line">${typeIcon(type)}<span>${types[type][0]}</span></div><h2>${name}</h2><p>${desc}</p>
-      <button class="text-btn" data-act="template" data-id="${id}">使用模板 ${icon('arrowRight',16)}</button></section>`).join('')}</div>`;
+    `<section class="template-tools">
+      <span>选择模板打开未启用的草稿。请核对地址、执行内容和时区。</span>
+      <div class="controls">
+        ${searchBox('templateQuery','搜索模板或认证方式','')}
+        <label class="filter">${icon('filter',16)}<select id="templateType" aria-label="筛选模板类别">${options(groups,'')}</select>${icon('down',14)}</label>
+      </div>
+    </section>
+    <div class="template-grid" id="templateCards"></div>`;
+  function display(){
+    const group=$('#templateType').value,q=$('#templateQuery').value.trim().toLowerCase();
+    const rows=catalog.filter(({id,type,task})=>{
+      const {auth,identity}=task.action;
+      const categories=[type];
+      if(auth||identity)categories.push('auth');
+      if(type==='script'||type==='command')categories.push('program');
+      if(group&&!categories.includes(group))return false;
+      const text=[id,task.name,task.notes,authTypes[auth?.type],auth?.type,types[type][0],identity&&'mTLS',task.action.network&&'DNS'].filter(Boolean).join(' ').toLowerCase();
+      return text.includes(q);
+    });
+    $('#templateCards').innerHTML=rows.map(({id,type,task})=>`<section class="card padded">
+      <div class="summary-line">${typeIcon(type)}<span>${types[type][0]}</span>${task.action.auth?`<small>${esc(authTypes[task.action.auth.type])}</small>`:''}</div>
+      <h2>${esc(task.name)}</h2><p>${esc(task.notes)}</p>
+      <button class="text-btn" data-act="template" data-id="${esc(id)}">使用模板 ${icon('arrowRight',16)}</button>
+    </section>`).join('')||`<section class="card no-templates">${empty('没有匹配的模板','试试其他关键词或切换到全部模板。','','search')}</section>`;
+  }
+  $('#templateQuery').oninput=display;
+  $('#templateType').onchange=display;
+  display();
 }
 function capacity(){
   const {workers,downloads,connections}=state.limits;
@@ -447,15 +560,15 @@ function capacity(){
       <div class="field-head"><span>${icon(ico,16)} ${name}</span><strong class="digits">${current} <small>/ ${limit}</small></strong></div>
       <progress aria-label="${name}" max="${limit}" value="${Math.min(limit,current)}"></progress>
     </div>`).join('')}</div>
-    ${hint('当前占用 / 上限。文件下载与密文备份共用下载配额，分片并发在每个文件任务中设置。')}
+    ${hint('当前占用 / 上限。文件下载与版本归档共用下载配额，分片并发在每个文件任务中设置。')}
   </section>`;
 }
 function limitsForm(){
   activeRecord='';
   const old=state.limits;
   const input=(key,caption,limit,desc)=>`<label>${caption} <small>1–${limit}</small><input type="number" min="1" max="${limit}" id="limit-${key}" value="${old[key]}" required><small>${desc}</small></label>`;
-  modal(dialog,'调整并发',`<form class="modal-body stack" id="limitForm">
-    ${input('workers','并发任务上限',16,'全部任务共享。重试等待也占用任务名额。')}
+  modal(dialog,'调整并发',`<form class="modal-body stack" id="limitForm" data-draft>
+    ${input('workers','并发任务上限',16,'全部任务共享。等待重试时释放任务和下载名额。')}
     ${input('downloads','同时下载文件数',16,'每个文件或版本归档占一个下载名额。')}
     ${input('connections','下载连接总数',32,'多个分片和单连接传输共享。按并行请求计数，HTTP/2 可复用连接。普通 HTTP 请求只受任务数限制。')}
     <div class="note" id="limitNote"></div>
@@ -474,83 +587,93 @@ function limitsForm(){
     });
   };
 }
-function settingsView(){
-  const c=state.capabilities;
-  stage.innerHTML=title('实例设置',btn('logout','退出登录','logout'))+capacity()+
-   `<div class="split">
-    <section class="card padded stack">
-      <h2>调度器</h2>
+function settingsView(update){
+  const queued=state.runs.filter(r=>r.status==='queued').length;
+  const waiting=state.runs.filter(r=>r.status==='retrying').length;
+  const queueLabel=queued+' 项'+(waiting?' · '+waiting+' 项待重试':'');
+  if(update&&$('#instance-panel')){
+    const limits=[state.limits.workers,state.limits.downloads,state.limits.connections];
+    const active=[state.running,state.downloading,state.connections];
+    $$('.capacities>div').forEach((el,i)=>{
+      const progress=$('progress',el);
+      progress.max=limits[i];
+      progress.value=Math.min(limits[i],active[i]);
+      $('strong',el).innerHTML=`${active[i]} <small>/ ${limits[i]}</small>`;
+    });
+    $('#queueSize').textContent=queueLabel;
+    const paused=$('#instancePaused');
+    if(paused.dataset.paused!==String(state.paused)){
+      paused.replaceWith(schedulerStatus());
+    }
+    return;
+  }
+  const folder=(label,path)=>`<div class="result-block"><small>${label}</small><code>${esc(state.directory+path)}</code></div>`;
+  stage.innerHTML=title('实例设置','<a class="btn" href="#network">'+icon('send',16)+'网络与通知</a>'+btn('logout','退出登录','logout'))+
+   `<div class="settings-grid">
+    ${permissionPanel(state.capabilities)}
+    <section class="card padded" id="instance-panel">
+      <div id="scheduler-head"></div>
       <div class="data-grid">
-        ${label('程序版本','v'+state.version)}${label('监听地址',location.host)}
+        ${label('程序版本','v'+state.version+(state.capabilities.utlsBuilt?' · uTLS 版':' · 标准版'))}${label('监听地址',location.host)}
         ${label('启动时间',format(state.started,true))}${label('浏览器时区',zone)}
-        ${label('并发上限',state.workers+' 项')}${label('保留历史',state.historyLimit+' 条')}
-        ${label('全局调度',state.paused?'已暂停':'运行中')}${label('当前排队',state.runs.filter(r=>r.status==='queued').length+' 项')}
+        ${label('保留历史',state.historyLimit+' 条')}<div class="datum"><span>当前排队</span><strong id="queueSize">${queueLabel}</strong></div>
       </div>
-      <div class="result-block"><small>私有数据目录</small><code>${esc(state.directory)}</code></div>
-      <div class="result-block"><small>下载目录</small><code>${esc(state.directory)}/downloads</code></div>
-      <div class="result-block"><small>版本归档目录</small><code>${esc(state.directory)}/backups</code></div>
-      <div>${btn('pause',state.paused?'恢复调度':'暂停调度',state.paused?'play':'pause',state.paused)}</div>
-      ${hint('暂停会阻止新任务提交。已经排队和运行的任务继续执行。恢复后，错过的计划每项最多补交一次。')}
+      <details class="instance-paths">
+        <summary>${icon('folder',17)}数据与下载目录 ${icon('down',16)}</summary>
+        <div>${folder('私有数据目录','')}${folder('下载目录','/downloads')}${folder('版本归档目录','/archives')}</div>
+      </details>
     </section>
-    <section class="card padded stack"><h2>运行权限</h2>
-      ${[['本机指令与脚本',c.exec,'-allow-exec','以当前用户权限运行，没有沙箱隔离。'],['私网与回环请求',c.private,'-allow-private','允许访问本机及私有地址，始终禁止链路本地地址。'],['uTLS 兼容模式',c.utls,'autotask-utls','使用浏览器 ClientHello 兼容配置，并验证服务器证书。']].map(([name,on,flag,text])=>`<div class="setting-row">
-        <div><strong>${name}</strong><span class="badge ${on?'success':'skipped'}">${on?'可用':'关闭'}</span></div>${hint(text)}<code>${flag}</code></div>`).join('')}
-      <div class="note">为保护本机，权限只在程序启动时设置。更改权限后，需要重新启动实例。</div>
-    </section>
-   </div>`;
+   </div>`+capacity();
+  $('#scheduler-head').replaceWith(schedulerStatus());
+  syncPermissions(state.capabilities);
+}
+function schedulerStatus(){
+  const box=document.createElement('div');
+  box.id='instancePaused';
+  box.dataset.paused=String(state.paused);
+  box.innerHTML=`<div class="section-head"><h2>调度器</h2><span class="instance-status ${state.paused?'idle':''}">${state.paused?'已暂停':'运行中'}</span></div>
+    <div class="schedule-control">${hint(state.paused?'新任务已暂停，已提交的任务继续执行。恢复后每项错过的计划最多补交一次。':'暂停后不再提交新任务，排队中和运行中的任务继续执行。')}
+      ${btn('pause',state.paused?'恢复调度':'暂停调度',state.paused?'play':'pause',state.paused)}</div>`;
+  return box;
 }
 function help() {
   modal(dialog,'使用指南',`<div class="modal-body stack guide">
     <h3>第一次使用</h3>
     <p>新建任务，选择执行内容并保存。默认仅手动运行。定时或事件任务需要打开「自动执行」。点击列表中的播放按钮可以单独运行一次，不会改变原计划。</p>
+    <h3>预览本次运行</h3>
+    <p>临时参数支持多行输入，不会改写任务。确认前请核对目标、网络、推送和直接订阅者。提交结果不明时先查运行历史，或用「重试同一提交」。重新预检会产生新编号。</p>
+    <h3>查找运行结果</h3>
+    <p>总览可按状态筛选或按下次执行时间排序。等待重试时不占任务和下载名额，点倒计时查看尝试记录。在「关联执行」中可切换上游和下游任务。</p>
     <h3>从现有请求开始</h3>
     <p>在浏览器开发者工具的网络面板复制 cURL、Copy as fetch 或导出 HAR。选择「导入请求」，复核解析结果，再创建草稿。只处理你有权使用的数据，检查查询、路径、正文和头部是否仍有敏感信息。</p>
     <h3>参数与密钥</h3>
     <p>在「参数与策略」中声明参数。例如定义 <code>city</code> 后，用 <code>{{url:city}}</code> 填充查询，<code>{{path:city}}</code> 填充路径，<code>{{json:city}}</code> 生成带引号的 JSON 字符串。普通参数不会加密。</p>
     <p><code>{{date}}</code> 是计划时区日期，<code>{{now}}</code> 是带偏移的时间，<code>{{unix}}</code> 是秒时间戳。还可使用 <code>{{task_id}}</code>、<code>{{run_id}}</code>、<code>{{event}}</code>、<code>{{event_data}}</code>。</p>
-    <h3>分片与并发</h3><p>在「实例设置」调整总任务、下载文件和下载连接上限。在「网络请求 → 保存文件」选择自动分片，设置单文件并发、分片大小和重试。当前进度及回退原因可在运行详情查看。启用续传需提供预期 SHA-256，重新运行时复核分片，清除缓存可使用任务菜单。</p>
+    <h3>运行权限</h3><p>在「实例设置」或任务编辑器右上角调整。权限按实例保存，新开权限只供新提交的操作使用。收回权限会停止依赖它的操作。点击编辑器外的空白区域或按 Esc 可以退出，未保存的修改会先请求确认。</p>
+    <h3>分片与并发</h3><p>在「实例设置」调整总任务、下载文件和下载连接上限。在「保存文件」或「版本归档」选择分片下载，设置单文件并发、分片大小和重试。当前进度及回退原因可在运行详情查看。启用续传需提供预期 SHA-256，重新运行时复核分片，清除缓存可使用任务菜单。</p>
     <h3>订阅与收件箱</h3><p>新建网络请求后选择「订阅收件箱」。RSS、Atom 和 JSON Feed 会自动识别，普通 JSON 数组可映射字段。用「预览样本」在本机试解析。若希望定期检查，请设置触发计划。订阅只在有新条目时发出成功事件，收件箱保留最新 500 条。</p>
-    <h3>版本归档</h3><p>将文件输出设为「版本归档」后，每次成功请求都会创建一份带校验清单的副本。选择 Bitwarden-go 签名认证时，先对时再下载，只保存服务端返回的密文。备份密钥也用于恢复，请单独妥善保管。不要将用户登录密码或其他服务令牌填入这里。</p>
+    <h3>HMAC 动态签名</h3><p>从网络请求的「认证方式」选择 HMAC。可套用 API 或 Webhook 预设，在规则中修改参与计算的字段、顺序、换行、编码和请求头。用「试算样例」核对原文。「规则 JSON」便于复用，复制前请确认其中没有私密信息。服务端时间路径只允许同一 HTTPS 服务，主请求和对时均不跟随跳转。</p>
+    <h3>认证方式</h3><p>认证选项支持 Basic、Digest、Bearer、密钥头、Cookie、查询参数、JWT、OAuth 2.0、令牌交换与 AWS SigV4。需要 mTLS 时在 TLS 设置中勾选客户端证书，分别选择 PEM 证书和私钥。</p>
+    <h3>版本归档</h3><p>每次成功下载都创建一份带校验清单的独立副本。动态生成的内容可能每次都不同，建议单连接下载。可按需设置文件名、最小字节数、媒体类型和保留份数。</p>
+    <h3>代理与 DNS</h3><p>在「网络与通知」中设置全局默认网络。在任务里展开「代理与 DNS」可分别覆盖。DNS 受限时建议配置 HTTPS 解析器和引导 IP。任务使用所选代理访问解析器。本机脚本与指令可选用代理环境变量，实际效果取决于程序是否支持。</p>
+    <h3>推送通知</h3><p>选择 ntfy、Bark、Gotify 或自定义 Webhook，添加渠道后再配置默认条件。单任务可在「推送通知」页签中独立关闭或改写规则。渠道默认跟随来源任务的实际网络，投递结果在运行详情内。</p>
     <h3>事件与重试</h3>
     <p>先创建一个订阅命名事件的任务并启用，再在「事件中心」发送同名事件。也可在上游任务的「参数与策略」中设置后续事件。后续事件默认携带上游运行 ID，成功时也可改为文件路径、SHA-256、状态码或非敏感 JSON 字段。不应对存在重复扣款、重复发送等风险的操作启用自动重试。</p>
     <h3>快捷键</h3><p><kbd>N</kbd> 新建任务　<kbd>/</kbd> 聚焦搜索　<kbd>Esc</kbd> 关闭弹窗　<kbd>Ctrl / ⌘ + S</kbd> 保存编辑</p>
     <p class="hint">更多离线构建、API 与权限说明见项目中的 README.md 和 docs 目录。</p></div>`,'<button class="btn primary" data-dismiss>知道了</button>','medium');
 }
 
+function showBlock(task){
+  if(task.blockedPermission)showPermissions(ctx,task);
+  else toast(task.blocked,true);
+}
 async function runTask(id){
   const task=await api('/tasks/'+id);
   const t=taskById(id);
-  if(t?.blocked)throw new Error(t.blocked);
+  if(t?.blocked)return showBlock(t);
   if(state.paused)throw new Error('调度已暂停，请先恢复');
-  const a=task.action, items=Object.entries(task.params||{});
-  const summary=a.request?a.request.method+' '+a.request.url:a.event?a.event.name:a.program.path;
-  const output=a.output||{},type=output.type==='inbox'?'subscription':['archive','file'].includes(output.type)?'download':a.type;
   activeRecord='';
-  modal(dialog,'立即运行',`<form class="modal-body stack" id="runForm">
-    <div class="summary-line">${typeIcon(type)}<div><strong>${esc(task.name)}</strong><small>${output.type==='archive'?'版本归档':types[type][0]} · v${task.revision}</small></div></div>
-    <div class="result-block"><small>执行目标</small><code>${esc(summary)}</code></div>
-    ${a.auth?`<div class="note column">${a.auth.type==='bitwarden-go'?'对时并签名，下载原始密文，不解密。':a.auth.type==='bearer'?'使用 Bearer 认证。':'附加密钥头 '+esc(a.auth.header)+'。'}密钥引用 ${esc(a.auth.secretRef)}</div>`:''}
-    ${output.type==='archive'?hint(output.keep?'归档成功后仅保留最近 '+output.keep+' 份同源历史。':'每次创建独立归档，保留所有版本。'):''}
-    ${output.type==='inbox'?hint('收录新条目，不访问文章或附件。'+(output.baseline?'首次仅建立基准。':'首次最多收录 '+output.firstLimit+' 条。')):''}
-    ${output.replace?hint('校验通过后允许替换同名文件。'):''}
-    ${output.connections>1?hint(`单文件最多 ${output.connections} 条连接 · 每片 ${output.chunkMB} MiB · 允许自动回退到单连接`):''}
-    ${output.resume?hint(t?.checkpoint?'将先重新探测文件，复核并复用可用的缓存分片。':'已开启断点续传，取消或中断时保留分片缓存。'):''}
-    ${a.program?`<div class="warning">本次将以当前账户权限执行本机程序。请确认代码和参数来自可信来源。</div>
-      ${a.program.script?`<pre class="console">${esc(a.program.script)}</pre>`:''}
-      ${a.program.args?.length?`<code>${esc(JSON.stringify(a.program.args))}</code>`:''}`:''}
-    ${items.length?'<h3>本次参数</h3>':''}
-    ${items.map(([key,value])=>`<label>${esc(key)}<input data-param="${esc(key)}" value="${esc(value)}"></label>`).join('')}
-    ${task.policy.retries?`<div class="warning">执行失败时将最多重试 ${task.policy.retries} 次。</div>`:''}
-    ${hint('只执行一次，临时参数不会写回任务。原有自动计划保持不变。')}
-  </form>`,cancelBtn+'<button class="btn primary" form="runForm" id="runNow">'+icon('play',16)+'确认运行</button>','medium');
-  $('#runForm').onsubmit=ev=>{
-    ev.preventDefault();guarded($('#runNow'),async()=>{
-      const params=Object.fromEntries($$('[data-param]',dialog).map(el=>[el.dataset.param,el.value]));
-      const v=await api('/tasks/'+id+'/run','POST',{revision:task.revision,params});
-      dialog.close();toast('已提交执行');await refresh(true);
-      await loadRecord(v.id);
-    });
-  };
+  showRun(ctx,task,t,loadRecord);
 }
 function more(el,id){
   $('#actionMenu')?.remove();
@@ -587,7 +710,7 @@ async function action(el) {
     case 'import':
       capture(ctx,(draft,target)=>{
         const action={type:'http',request:draft.request,output:{type:target==='list'?'inbox':target}};
-        if(target==='list')action.processor=template('list').action.processor;
+        if(target==='list')action.processor=template('json-list').action.processor;
         if(target==='inbox')action.processor={type:'feed'};
         editor(ctx,{name:'',action,trigger:{type:'manual'}},'http',draft);
       });break;
@@ -595,12 +718,13 @@ async function action(el) {
     case 'template': editor(ctx,template(id));break;
     case 'help': help();break;
     case 'limits':limitsForm();break;
-    case 'why': if(t) toast(t.blocked,true);break;
+    case 'permissions':showPermissions(ctx);break;
+    case 'why': if(t)showBlock(t);break;
     case 'more':more(el,id);break;
     case 'export':await exportTask(id);break;
     case 'duplicate': {
       const spec=await api(path);
-      delete spec.id;spec.enabled=false;spec.name+=' · 副本';
+      delete spec.id;spec.enabled=false;spec.name=copyName(spec.name);
       editor(ctx,spec);break;
     }
     case 'clearParts':
@@ -613,7 +737,7 @@ async function action(el) {
       }break;
     case 'toggle':
       if(!t)return;
-      if(!t.enabled && t.blocked)throw new Error(t.blocked);
+      if(!t.enabled && t.blocked)return showBlock(t);
       if(!t.enabled && !await ask('启用自动执行',`「${t.name}」将按「${schedule(t.trigger)}」自动执行。请确认操作内容和时间。`,'启用'))return;
       await api(path+'/enabled','POST',{revision:t.revision,enabled:!t.enabled});
       toast(t.enabled?'已停用自动执行':'已启用自动执行');await refresh(true);break;
@@ -650,8 +774,13 @@ async function action(el) {
       Object.assign(filters,{taskId:id,historyPage:0,runQuery:'',status:'',source:''});
       location.hash='history';break;
     case 'clearTask':filters.taskId='';filters.historyPage=0;runTable();break;
-    case 'filter':filters.task=id;filters.page=0;taskTable();break;
-    case 'reset':Object.assign(filters,{task:'all',type:'',q:'',page:0});dashboard();break;
+    case 'health':
+      filters.health=filters.health===id?'':id;
+      filters.page=0;taskTable();
+      $$('[data-act="health"]').find(btn=>btn.dataset.id===id)?.focus({preventScroll:true});
+      break;
+    case 'filter':filters.task=id;filters.health='';filters.page=0;taskTable();break;
+    case 'reset':Object.assign(filters,{task:'all',type:'',q:'',health:'',order:'created',page:0});dashboard();break;
     case 'resetLogs':Object.assign(filters,{taskId:'',historyPage:0,runQuery:'',status:'',source:''});historyView();break;
     case 'prev':case 'next':filters[id]+=act==='prev'?-1:1;page==='tasks'?taskTable():runTable();break;
     case 'refresh':await refresh(true);toast('已刷新');break;
@@ -676,6 +805,11 @@ document.addEventListener('click',ev=>{
   if(!loggedIn || !el || el.disabled) return;
   if(el.dataset.act!=='menu') shell.classList.remove('mobile-open');
   if(el.dataset.act==='more'){action(el);return}
+  // Keep a keyboard-operated switch focused through confirmation and save.
+  if(el.dataset.act==='permission'){
+    changePermission(ctx,el).catch(err=>toast(err.message,true));
+    return;
+  }
   guarded(el,()=>action(el));
 });
 dialog.addEventListener('close',()=>{
@@ -685,7 +819,7 @@ document.addEventListener('keydown',ev=>{
   if(ev.key==='Escape'){shell.classList.remove('mobile-open');$('#actionMenu')?.remove()}
   if(!loggedIn || document.querySelector('dialog[open]') || ev.ctrlKey||ev.metaKey||ev.altKey||ev.target.matches('input,select,textarea')) return;
   if(ev.key==='/'){
-    const q=$('#q')||$('#runQuery')||$('#inboxSearch');if(q){ev.preventDefault();q.focus()}
+    const q=$('#q')||$('#runQuery')||$('#inboxSearch')||$('#templateQuery');if(q){ev.preventDefault();q.focus()}
   }
   if(ev.key.toLowerCase()==='n')editor(ctx);
 });

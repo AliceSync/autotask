@@ -1,0 +1,36 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "自定义令牌交换",
+    "notes": "发送 JSON，读取 /data/token 字符串，在业务请求中写入 X-Access-Token。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/stats",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      },
+      "auth": {
+        "type": "exchange",
+        "secretRef": "{{secret.APP_TOKEN}}",
+        "header": "X-Access-Token",
+        "exchange": {
+          "url": "https://accounts.example.invalid/issue",
+          "contentType": "application/json",
+          "body": "{\"app\":\"reports\",\"key\":{{json:secret}}}",
+          "pointer": "/data/token"
+        }
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

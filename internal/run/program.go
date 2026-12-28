@@ -31,7 +31,7 @@ func (l *cappedLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func program(ctx context.Context, kind string, p plan.Program) (Result, error) {
+func (r Runner) program(ctx context.Context, kind string, p plan.Program, network *plan.Network) (Result, error) {
 	if !filepath.IsAbs(p.Path) {
 		return Result{}, errors.New("程序路径应为绝对路径")
 	}
@@ -52,6 +52,16 @@ func program(ctx context.Context, kind string, p plan.Program) (Result, error) {
 		cmd.Dir = "/"
 	}
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "LC_ALL=C.UTF-8"}
+	var session *programProxy
+	if network != nil {
+		var err error
+		session, err = r.programRoute(ctx, *network)
+		if err != nil {
+			return Result{}, err
+		}
+		defer session.close()
+		cmd.Env = append(cmd.Env, session.env()...)
+	}
 	cmd.Stdin = strings.NewReader(p.Stdin)
 	var log cappedLog
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
@@ -70,7 +80,7 @@ func program(ctx context.Context, kind string, p plan.Program) (Result, error) {
 	err := cmd.Run()
 	var out Result
 	if p.LogOutput {
-		out.Output = Clip(log.b.String(), 8192)
+		out.Output = Clip(session.mask(log.b.String()), 8192)
 	}
 	if cmd.ProcessState != nil {
 		code := cmd.ProcessState.ExitCode()

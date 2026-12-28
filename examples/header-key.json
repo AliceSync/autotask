@@ -1,0 +1,33 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "自定义 API 密钥头",
+    "notes": "通过 X-API-Key 请求头提交密钥。查询参数使用 URL 编码，切勿把凭据放进普通参数。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "params": {
+      "project": "示例项目"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/items?project={{url:project}}",
+        "expect": "200"
+      },
+      "auth": {
+        "type": "header",
+        "header": "X-API-Key",
+        "secretRef": "{{secret.API_KEY}}"
+      },
+      "output": {
+        "type": "response"
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

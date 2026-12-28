@@ -1,0 +1,34 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "发送 JSON 通知",
+    "notes": "使用参数填充 JSON 正文，手动发送 POST 请求。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://example.invalid/notify",
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": "{\n  \"message\": {{json:message}}\n}"
+      },
+      "output": {
+        "type": "response"
+      }
+    },
+    "policy": {
+      "timeout": 60
+    },
+    "params": {
+      "message": "任务完成"
+    }
+  }
+}

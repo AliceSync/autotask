@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	schemaVersion = 2
+	schemaVersion = 4
 	maxTasks      = 250
 	maxHistory    = 300
 	maxConfig     = 8 << 20
@@ -28,6 +28,8 @@ const (
 )
 
 type state struct {
+	Permissions   permissionChoices `json:"permissions"`
+	Settings      Settings          `json:"settings"`
 	Sequence      uint64            `json:"sequence,omitempty"`
 	Limits        *Limits           `json:"limits,omitempty"`
 	Version       int               `json:"version"`
@@ -94,9 +96,6 @@ func openStore(path string) (*store, state, error) {
 	if err := privateDir(path); err != nil {
 		return nil, s, err
 	}
-	if err := privateDir(filepath.Join(path, "downloads")); err != nil {
-		return nil, s, err
-	}
 	lock, err := os.OpenFile(filepath.Join(path, "instance.lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, s, err
@@ -124,9 +123,15 @@ func openStore(path string) (*store, state, error) {
 		}
 		dec := json.NewDecoder(io.LimitReader(f, maxState))
 		dec.DisallowUnknownFields()
-		if err = dec.Decode(&s); err != nil || dec.Decode(new(any)) != io.EOF || (s.Version != schemaVersion && s.Version != 1) || s.Vault == nil || s.Tasks == nil || s.Runs == nil {
-			return nil, s, errors.New("无法读取状态文件或版本不兼容，已保留原件")
+		if err = dec.Decode(&s); err != nil || dec.Decode(new(any)) != io.EOF || s.Vault == nil || s.Tasks == nil || s.Runs == nil {
+			return nil, s, errors.New("无法读取状态文件，已保留原件，请核对数据目录及格式")
 		}
+		if s.Version != schemaVersion {
+			return nil, s, fmt.Errorf("私有状态版本为 %d，本版需要 %d。已保留原文件，请用 -data 指定新的空目录", s.Version, schemaVersion)
+		}
+	}
+	if err := privateDir(filepath.Join(path, "downloads")); err != nil {
+		return nil, s, err
 	}
 	if err = db.recoverJournal(&s); err != nil {
 		return nil, s, err

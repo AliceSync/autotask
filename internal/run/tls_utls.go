@@ -50,7 +50,11 @@ func (tr browserRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn := tls.UClient(raw, &tls.Config{ServerName: host, RootCAs: tr.runner.Roots, MinVersion: tls.VersionTLS12}, tr.hello)
+	cfg := &tls.Config{ServerName: host, RootCAs: tr.runner.Roots, MinVersion: tls.VersionTLS12}
+	if cert := tr.runner.certificate; cert != nil {
+		cfg.Certificates = []tls.Certificate{{Certificate: cert.Certificate, PrivateKey: cert.PrivateKey, Leaf: cert.Leaf}}
+	}
+	conn := tls.UClient(raw, cfg, tr.hello)
 	ctx, cancel := context.WithTimeout(req.Context(), 12*time.Second)
 	defer cancel()
 	if err = conn.HandshakeContext(ctx); err != nil {

@@ -1,0 +1,30 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "Basic 认证",
+    "notes": "用固定用户名和密钥库中的密码访问 HTTPS 服务。用户名留空可使用整组凭据。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/status",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      },
+      "auth": {
+        "type": "basic",
+        "secretRef": "{{secret.PASSWORD}}",
+        "username": "service"
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

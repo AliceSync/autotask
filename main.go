@@ -23,7 +23,7 @@ import (
 	"autotask/internal/web"
 )
 
-const version = "1.2.0"
+const version = "2.2.0"
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -65,8 +65,9 @@ func start(ctx context.Context, args []string, output io.Writer) error {
 	workers := flags.Int("workers", 4, "总任务并发数（1–16，省略则沿用网页设置）")
 	downloads := flags.Int("downloads", 4, "同时下载文件数（1–16，省略则沿用网页设置）")
 	connections := flags.Int("connections", 8, "下载连接总数（1–32，省略则沿用网页设置）")
-	exec := flags.Bool("allow-exec", false, "允许可信的本机命令和脚本（没有沙箱隔离）")
-	private := flags.Bool("allow-private", false, "允许 HTTP 访问私网及回环地址")
+	exec := flags.Bool("allow-exec", false, "本机执行的初始值（无沙箱，网页保存值优先）")
+	localProxy := flags.Bool("allow-local-proxy", false, "本机代理的初始值（只允许回环代理，网页保存值优先）")
+	private := flags.Bool("allow-private", false, "私网访问的初始值（含回环地址，网页保存值优先）")
 	keyFile := flags.String("token-file", "", "从 0600 文件读取固定访问密钥（默认每次启动随机生成）")
 	showVersion := flags.Bool("version", false, "显示版本和构建功能")
 	if err := flags.Parse(args); err != nil {
@@ -117,7 +118,9 @@ func start(ctx context.Context, args []string, output io.Writer) error {
 		return fmt.Errorf("无法监听 %s，可使用 -listen 127.0.0.1:0 自动选端口。%w", *listen, err)
 	}
 	defer ln.Close()
-	e, err := core.OpenWithLimits(path, overrides, *exec, *private)
+	e, err := core.Open(path, core.Options{
+		Limits: overrides, AllowExec: *exec, AllowPrivate: *private, AllowLocalProxy: *localProxy,
+	})
 	if err != nil {
 		return err
 	}
@@ -129,13 +132,16 @@ func start(ctx context.Context, args []string, output io.Writer) error {
 	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(ln) }()
-	limits := e.Snapshot().Limits
+	view := e.Snapshot()
+	limits := view.Limits
 	fmt.Fprintf(output, "AutoTask %s · %s\n数据目录  %s\n并发上限  %d 项任务 · %d 个下载 · %d 条下载连接\n", version, buildName, path, limits.Workers, limits.Downloads, limits.Connections)
-	if *exec {
+	if view.Capabilities.Exec {
 		fmt.Fprintln(output, "注意：已允许以当前账户权限执行本机程序和脚本。")
 	}
-	if *private {
-		fmt.Fprintln(output, "注意：HTTP 任务可访问私网和本机。")
+	if view.Capabilities.Private {
+		fmt.Fprintln(output, "注意：内置网络请求可以访问私网和本机。")
+	} else if view.Capabilities.LocalProxy {
+		fmt.Fprintln(output, "已允许本机回环代理。")
 	}
 	if *keyFile == "" {
 		fmt.Fprintf(output, "请在本机浏览器打开以下私有链接，切勿分享或记录到公共日志。\nhttp://%s/#login=%s\n", addr, token)

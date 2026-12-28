@@ -56,7 +56,7 @@ func TestHTTPDownloadEventPipeline(t *testing.T) {
 	defer srv.Close()
 	defer release()
 	path := dir(t)
-	e, err := OpenWithLimits(path, Limits{Workers: 3, Downloads: 2, Connections: 2}, false, true)
+	e, err := Open(path, Options{Limits: Limits{Workers: 3, Downloads: 2, Connections: 2}, AllowPrivate: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestHTTPDownloadEventPipeline(t *testing.T) {
 	if err != nil || bytes.Contains(raw, []byte("demo+v1")) {
 		t.Fatal("ephemeral JSON payload was persisted")
 	}
-	again, err := Open(path, 1, false, false)
+	again, err := Open(path, Options{Limits: Limits{Workers: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +120,8 @@ func TestHTTPDownloadEventPipeline(t *testing.T) {
 }
 
 func TestBackupKeyAndRetry(t *testing.T) {
+	preset := plan.SigningProfiles()["api"]
+	preset.ClockPath, preset.ClockPointer, preset.ClockUnit = "time", "/timestamp", "s"
 	var attempts atomic.Int32
 	var first atomic.Value
 	key := rand.Text()
@@ -130,7 +132,7 @@ func TestBackupKeyAndRetry(t *testing.T) {
 			return
 		}
 		n := attempts.Add(1)
-		nonce := r.Header.Get("X-Backup-Nonce")
+		nonce := r.Header.Get("X-Nonce")
 		if n == 1 {
 			first.Store(nonce)
 			w.WriteHeader(503)
@@ -144,13 +146,13 @@ func TestBackupKeyAndRetry(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	path := dir(t)
-	e, err := newEngine(path, 1, run.Runner{AllowPrivate: true, Roots: roots, Backups: filepath.Join(path, "backups")})
+	e, err := startEngine(path, Limits{Workers: 1}, run.Runner{AllowPrivate: true, Roots: roots, Archives: filepath.Join(path, "archives")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.Close()
 	spec := plan.Spec{Name: "encrypted", Enabled: true, Trigger: plan.Trigger{Type: "interval", Every: 1800},
-		Action: plan.Action{Type: "http", Request: &plan.Request{URL: srv.URL + "/api/backup"}, Auth: &plan.Auth{Type: "bitwarden-go", SecretRef: "{{secret.BW}}"}, Output: &plan.Output{Type: "archive"}},
+		Action: plan.Action{Type: "http", Request: &plan.Request{URL: srv.URL + "/api/backup"}, Auth: &plan.Auth{Type: "hmac", Signing: &preset, SecretRef: "{{secret.BW}}"}, Output: &plan.Output{Type: "archive", MinBytes: 29}},
 		Policy: plan.Policy{Retries: 1, Backoff: 1}}
 	if _, err = e.Save("", 0, spec); err == nil {
 		t.Fatal("missing key")
@@ -174,7 +176,7 @@ func TestBackupKeyAndRetry(t *testing.T) {
 	if err = e.Verify(context.Background(), got.ID); err != nil {
 		t.Fatal(err)
 	}
-	if !unique.Load() || got.Attempts != 2 || !strings.HasPrefix(got.Result.File, "backups/"+task.ID+"/") {
+	if !unique.Load() || got.Attempts != 2 || !strings.HasPrefix(got.Result.File, "archives/"+task.ID+"/") {
 		t.Fatal("invalid retry")
 	}
 	for _, v := range []any{task, got, check, e.Snapshot()} {
@@ -192,7 +194,7 @@ func TestBackupKeyAndRetry(t *testing.T) {
 			t.Fatal("credential on disk")
 		}
 	}
-	again, err := Open(path, 1, false, false)
+	again, err := Open(path, Options{Limits: Limits{Workers: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +220,7 @@ func TestResumeAcrossEngineRestarts(t *testing.T) {
 			}))
 			defer srv.Close()
 			path := dir(t)
-			e, err := Open(path, 2, false, true)
+			e, err := Open(path, Options{Limits: Limits{Workers: 2}, AllowPrivate: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -246,7 +248,7 @@ func TestResumeAcrossEngineRestarts(t *testing.T) {
 				t.Fatal(err)
 			}
 			restarted.Store(true)
-			e, err = OpenWithLimits(path, Limits{}, false, true)
+			e, err = Open(path, Options{AllowPrivate: true})
 			if err != nil {
 				t.Fatal(err)
 			}

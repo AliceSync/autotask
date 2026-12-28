@@ -17,9 +17,9 @@ import (
 )
 
 type partPlan struct {
-	msg            *http.Request
-	total, chunk   int64
-	etag, protocol string
+	msg                   *http.Request
+	total, chunk          int64
+	etag, protocol, media string
 }
 
 var errRange = errors.New("分片范围、长度或文件版本已变化，已停止合并")
@@ -72,6 +72,9 @@ func probeFile(client *http.Client, msg *http.Request, req plan.Transfer, limit 
 	if !ok || e != nil || total < 1 || !exactRange(resp, 0, 0, total) {
 		return nil, nil, "", errRange
 	}
+	if !matchesMedia(resp.Header, req.MediaType) {
+		return nil, nil, "", errMedia
+	}
 	if total > limit {
 		return nil, nil, "", errSize
 	}
@@ -83,14 +86,14 @@ func probeFile(client *http.Client, msg *http.Request, req plan.Transfer, limit 
 	if total <= chunk {
 		return nil, nil, "文件不大于单片大小，已使用整文件请求", nil
 	}
-	if etag == "" && req.SHA256 == "" {
+	if etag == "" && req.SHA256 == "" && req.RangePolicy != "range" {
 		return nil, nil, "缺少强 ETag 和预期 SHA-256，为避免混合版本已改用单连接", nil
 	}
 	// Reuse only the final same-origin URL accepted by the redirect policy.
 	// A second redirect during a split must never switch the representation.
 	base := resp.Request.Clone(msg.Context())
 	base.Header.Del("Range")
-	return nil, &partPlan{msg: base, total: total, chunk: chunk, etag: etag, protocol: resp.Proto}, "", nil
+	return nil, &partPlan{msg: base, total: total, chunk: chunk, etag: etag, protocol: resp.Proto, media: req.MediaType}, "", nil
 }
 
 func (p *partPlan) write(ctx context.Context, client *http.Client, req plan.Transfer, work *staging) (string, error) {
@@ -188,6 +191,9 @@ func (p *partPlan) once(ctx context.Context, client *http.Client, f *os.File, st
 		return 0, false, errRange
 	default:
 		return 0, false, fmt.Errorf("服务端返回 HTTP %d", resp.StatusCode)
+	}
+	if !matchesMedia(resp.Header, p.media) {
+		return 0, false, errMedia
 	}
 	if !exactRange(resp, start, end, p.total) || (p.etag != "" && strongETag(resp.Header) != p.etag) {
 		return 0, false, errRange

@@ -15,7 +15,15 @@ import (
 	"unicode/utf8"
 )
 
+const DefinitionFormat = "autotask/v3"
+
+type Definition struct {
+	Format string `json:"format"`
+	Task   Spec   `json:"task"`
+}
+
 type Spec struct {
+	Notify  *Notify           `json:"notify,omitempty"`
 	Name    string            `json:"name"`
 	Notes   string            `json:"notes,omitempty"`
 	Enabled bool              `json:"enabled"`
@@ -25,6 +33,8 @@ type Spec struct {
 	Policy  Policy            `json:"policy"`
 }
 type Action struct {
+	Identity  *Identity  `json:"identity,omitempty"`
+	Network   *Network   `json:"network,omitempty"`
 	Type      string     `json:"type"`
 	Request   *Request   `json:"request,omitempty"`
 	Program   *Program   `json:"program,omitempty"`
@@ -38,19 +48,20 @@ type Header struct {
 	Value string `json:"value"`
 }
 type Request struct {
-	Method       string   `json:"method"`
-	URL          string   `json:"url"`
-	Headers      []Header `json:"headers,omitempty"`
-	Body         string   `json:"body,omitempty"`
-	TLS          string   `json:"tls,omitempty"`
-	Expect       string   `json:"expect,omitempty"`
-	Contains     string   `json:"contains,omitempty"`
-	Preview      bool     `json:"preview,omitempty"`
-	Follow       bool     `json:"follow,omitempty"`
-	TaskID       string   `json:"-"`
-	RunID        string   `json:"-"`
-	Extract      string   `json:"-"`
-	ArchiveScope string   `json:"-"`
+	Method        string   `json:"method"`
+	URL           string   `json:"url"`
+	Headers       []Header `json:"headers,omitempty"`
+	Body          string   `json:"body,omitempty"`
+	TLS           string   `json:"tls,omitempty"`
+	Expect        string   `json:"expect,omitempty"`
+	Contains      string   `json:"contains,omitempty"`
+	Preview       bool     `json:"preview,omitempty"`
+	Follow        bool     `json:"follow,omitempty"`
+	TaskID        string   `json:"-"`
+	RunID         string   `json:"-"`
+	Extract       string   `json:"-"`
+	CredentialRef string   `json:"-"`
+	ArchiveScope  string   `json:"-"`
 }
 type Program struct {
 	Path      string   `json:"path"`
@@ -84,9 +95,10 @@ type Task struct {
 }
 
 type Capabilities struct {
-	Exec    bool `json:"exec"`
-	Private bool `json:"private"`
-	UTLS    bool `json:"utls"`
+	LocalProxy bool `json:"localProxy"`
+	Exec       bool `json:"exec"`
+	Private    bool `json:"private"`
+	UTLS       bool `json:"utls"`
 }
 
 var (
@@ -114,6 +126,15 @@ func ValidHeaderValue(s string) bool {
 // Clone isolates the definition owned by a caller from a scheduled snapshot.
 func (s Spec) Clone() Spec {
 	s.Params = maps.Clone(s.Params)
+	s.Notify = s.Notify.Clone()
+	if s.Action.Identity != nil {
+		v := *s.Action.Identity
+		s.Action.Identity = &v
+	}
+	if s.Action.Network != nil {
+		n := *s.Action.Network
+		s.Action.Network = &n
+	}
 	s.Trigger.Days = slices.Clone(s.Trigger.Days)
 	if s.Action.Request != nil {
 		r := *s.Action.Request
@@ -126,7 +147,7 @@ func (s Spec) Clone() Spec {
 		s.Action.Program = &p
 	}
 	if s.Action.Auth != nil {
-		v := *s.Action.Auth
+		v := s.Action.Auth.clone()
 		s.Action.Auth = &v
 	}
 	if s.Action.Processor != nil {
@@ -214,8 +235,19 @@ func (s Spec) Validate() error {
 	if count != 1 {
 		return errors.New("每项任务需要且只允许一种操作")
 	}
-	if a.Type != "http" && (a.Auth != nil || a.Processor != nil || a.Output != nil) {
-		return errors.New("只有网络动作可配置认证、解析器和网络输出")
+	if a.Type != "http" && (a.Identity != nil || a.Auth != nil || a.Processor != nil || a.Output != nil) {
+		return errors.New("只有 HTTP 动作可配置认证、条目解析器和网络输出")
+	}
+	if a.Network != nil {
+		if !a.UsesNetwork() {
+			return errors.New("只有 HTTP、指令和脚本可选用任务网络")
+		}
+		if err := a.Network.Validate(false); err != nil {
+			return err
+		}
+	}
+	if err := s.Notify.Validate(false); err != nil {
+		return err
 	}
 	if err := s.checkHandoff(); err != nil {
 		return err
@@ -275,10 +307,10 @@ func (s Spec) Validate() error {
 // be stored even when a feature is unavailable in the current process.
 func (s Spec) Ready(c Capabilities, has func(string) bool) error {
 	if s.Action.Program != nil && !c.Exec {
-		return errors.New("本机执行已关闭，请在可信环境中用 -allow-exec 重启")
+		return errors.New("本机执行已关闭，可在「实例设置」开启本机指令与脚本")
 	}
 	if r := s.Action.Request; r != nil && r.TLS != "standard" && !c.UTLS {
-		return errors.New("此程序未包含 uTLS，请使用 uTLS 版或选择标准 TLS")
+		return errors.New("浏览器 TLS 未启用，请在 uTLS 版的「实例设置」中开启或选择标准 TLS")
 	}
 	for _, key := range s.SecretNames() {
 		if !has(key) {

@@ -1,0 +1,26 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "处理事件数据",
+    "notes": "将 report.ready 事件的内容作为独立位置参数传给本机脚本。",
+    "enabled": false,
+    "trigger": {
+      "type": "event",
+      "event": "report.ready"
+    },
+    "action": {
+      "type": "script",
+      "program": {
+        "path": "/bin/sh",
+        "script": "printf '事件数据 %s\\n' \"$1\"",
+        "args": [
+          "{{event_data}}"
+        ],
+        "logOutput": true
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

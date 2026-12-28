@@ -1,8 +1,8 @@
 {
-  "format": "autotask/v2",
+  "format": "autotask/v3",
   "task": {
     "name": "Bitwarden-go 密文备份",
-    "notes": "请核对自托管服务的完整备份地址，手动选择签名密钥。默认保留全部版本。",
+    "notes": "对时后签名下载，保留全部版本。若每次请求返回不同内容，建议单连接。请单独保管可用于恢复的备份密钥。",
     "enabled": false,
     "trigger": {
       "type": "interval",
@@ -15,16 +15,44 @@
         "method": "GET",
         "url": "https://vault.example.invalid/api/backup",
         "expect": "200",
-        "tls": "standard"
+        "tls": "standard",
+        "headers": [
+          {
+            "name": "Accept",
+            "value": "application/octet-stream"
+          },
+          {
+            "name": "Cache-Control",
+            "value": "no-store"
+          }
+        ]
       },
       "auth": {
-        "type": "bitwarden-go",
-        "secretRef": "{{secret.BW_BACKUP}}"
+        "type": "hmac",
+        "secretRef": "{{secret.BW_BACKUP}}",
+        "signing": {
+          "algorithm": "sha256",
+          "keyEncoding": "text",
+          "encoding": "hex",
+          "message": "{{timestamp}}.{{nonce}}",
+          "signatureHeader": "X-Backup-Signature",
+          "timestampHeader": "X-Backup-Timestamp",
+          "timestampFormat": "unix",
+          "nonceHeader": "X-Backup-Nonce",
+          "nonceFormat": "hex",
+          "clockPath": "time",
+          "clockPointer": "/timestamp",
+          "clockUnit": "s"
+        }
       },
       "output": {
         "type": "archive",
         "maxMB": 128,
-        "keep": 0
+        "keep": 0,
+        "saveAs": "backup.bwenc",
+        "connections": 1,
+        "minBytes": 29,
+        "mediaType": "application/octet-stream"
       }
     },
     "policy": {

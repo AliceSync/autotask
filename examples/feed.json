@@ -1,8 +1,8 @@
 {
-  "format": "autotask/v2",
+  "format": "autotask/v3",
   "task": {
-    "name": "订阅项目动态",
-    "notes": "自动识别 RSS、Atom 或 JSON Feed。每 30 分钟检查一次，只保留匹配标题或摘要的更新。",
+    "name": "订阅 RSS、Atom 和 JSON Feed",
+    "notes": "每 30 分钟检查一次，首次收录前 20 条。可按标题和摘要筛选关键词。",
     "enabled": false,
     "trigger": {
       "type": "interval",
@@ -21,8 +21,6 @@
       },
       "output": {
         "type": "inbox",
-        "include": "发布\n更新\nRelease",
-        "exclude": "广告",
         "baseline": false,
         "firstLimit": 20
       }

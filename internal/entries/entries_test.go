@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"autotask/internal/jsondata"
 	"autotask/internal/plan"
 )
 
@@ -76,7 +77,7 @@ func TestFiltersAndIdentity(t *testing.T) {
 	if err != nil || c.Total != 0 || c.Items == nil {
 		t.Fatal(c, err)
 	}
-	if _, ok := Lookup([]any{"ok"}, "/00"); ok {
+	if _, ok := jsondata.Lookup([]any{"ok"}, "/00"); ok {
 		t.Fatal("noncanonical index")
 	}
 }

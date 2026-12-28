@@ -1,0 +1,50 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "服务端毫秒时间与正文签名",
+    "notes": "示例使用保留域名。请按所接入服务的签名协议调整规则并选择自己的测试密钥。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://example.invalid/hook?b=4&b=2",
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": "{\"event\":\"demo\",\"id\":7}",
+        "expect": "200-299",
+        "tls": "standard"
+      },
+      "auth": {
+        "type": "hmac",
+        "secretRef": "{{secret.HOOK_KEY}}",
+        "signing": {
+          "algorithm": "sha512",
+          "keyEncoding": "text",
+          "encoding": "base64",
+          "message": "{{timestamp}}.{{body}}",
+          "signatureHeader": "Authorization",
+          "signatureValue": "MAC {{signature}}",
+          "timestampHeader": "X-Clock",
+          "timestampFormat": "unix_ms",
+          "clockPath": "/date",
+          "clockPointer": "/data/time",
+          "clockUnit": "ms"
+        }
+      },
+      "output": {
+        "type": "response"
+      }
+    },
+    "policy": {
+      "timeout": 30
+    }
+  }
+}

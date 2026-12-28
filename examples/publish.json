@@ -1,5 +1,5 @@
 {
-  "format": "autotask/v2",
+  "format": "autotask/v3",
   "task": {
     "name": "演练 · 发送日报事件",
     "notes": "仅发送本机事件。保存后点击播放按钮，可覆盖 team 参数。",

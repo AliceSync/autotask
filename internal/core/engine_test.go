@@ -24,7 +24,7 @@ func (f fake) Do(ctx context.Context, a plan.Action) (run.Result, error) { retur
 func dir(t *testing.T) string                                            { return filepath.Join(t.TempDir(), "private") }
 func engine(t *testing.T, f fake) *Engine {
 	t.Helper()
-	e, err := newEngine(dir(t), 1, f)
+	e, err := startEngine(dir(t), Limits{Workers: 1}, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,12 +116,12 @@ func TestQueueAndConcurrentTriggers(t *testing.T) {
 }
 func TestCycleAndPersistence(t *testing.T) {
 	root := dir(t)
-	e, err := Open(root, 2, false, false)
+	e, err := Open(root, Options{Limits: Limits{Workers: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	if other, err := Open(root, 2, false, false); err == nil {
+	if other, err := Open(root, Options{Limits: Limits{Workers: 2}}); err == nil {
 		other.Close()
 		t.Fatal("accepted concurrent instance")
 	}
@@ -153,7 +153,7 @@ func TestCycleAndPersistence(t *testing.T) {
 	if err = e.Close(); err != nil {
 		t.Fatal(err)
 	}
-	e2, err := Open(root, 2, false, false)
+	e2, err := Open(root, Options{Limits: Limits{Workers: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestCycleAndPersistence(t *testing.T) {
 }
 func TestRecovery(t *testing.T) {
 	root := dir(t)
-	e, err := Open(root, 1, false, false)
+	e, err := Open(root, Options{Limits: Limits{Workers: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestRecovery(t *testing.T) {
 	if err = e.db.save(s); err != nil {
 		t.Fatal(err)
 	}
-	e2, err := Open(root, 1, false, false)
+	e2, err := Open(root, Options{Limits: Limits{Workers: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestRecovery(t *testing.T) {
 	if err = e2.Close(); err != nil {
 		t.Fatal(err)
 	}
-	e3, err := Open(root, 1, false, false)
+	e3, err := Open(root, Options{Limits: Limits{Workers: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,7 @@ func TestCorruptStoreNeverOverwritten(t *testing.T) {
 	if err := os.WriteFile(path, []byte("bad"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if db, err := Open(root, 1, false, false); err == nil {
+	if db, err := Open(root, Options{Limits: Limits{Workers: 1}}); err == nil {
 		db.Close()
 		t.Fatal("invalid data accepted")
 	}
@@ -411,7 +411,7 @@ func TestConcurrentReadTriggerAndStop(t *testing.T) {
 	t.Parallel()
 	var running, peak atomic.Int32
 	path := dir(t)
-	e, err := newEngine(path, 4, fake(func(ctx context.Context, a plan.Action) (run.Result, error) {
+	e, err := startEngine(path, Limits{Workers: 4}, fake(func(ctx context.Context, a plan.Action) (run.Result, error) {
 		n := running.Add(1)
 		defer running.Add(-1)
 		for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
@@ -461,7 +461,7 @@ func TestConcurrentReadTriggerAndStop(t *testing.T) {
 	if peak.Load() > 4 || running.Load() != 0 {
 		t.Error("worker bound or shutdown failure")
 	}
-	e2, err := Open(path, 1, false, false)
+	e2, err := Open(path, Options{Limits: Limits{Workers: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,6 +473,45 @@ func TestConcurrentReadTriggerAndStop(t *testing.T) {
 	for _, r := range view.Runs {
 		if r.Ended == nil || (r.Status != "success" && r.Status != "cancelled") {
 			t.Errorf("record left active %+v", r)
+		}
+	}
+}
+
+func TestStateFormatRejectedWithoutOverwrite(t *testing.T) {
+	root := dir(t)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "state.json")
+	raw := []byte(`{"version":3,"tasks":[],"runs":[],"vault":{}}`)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := Open(root, Options{}); err == nil {
+		e.Close()
+		t.Fatal("previous private state accepted")
+	} else if !strings.Contains(err.Error(), "-data") {
+		t.Error("missing recovery hint", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != string(raw) {
+		t.Fatal("state file changed", err)
+	}
+	for _, file := range []string{"vault.key", "downloads", journalName} {
+		if _, err := os.Lstat(filepath.Join(root, file)); !os.IsNotExist(err) {
+			t.Fatal("created new state", file, err)
+		}
+	}
+	valid := state{Version: schemaVersion}
+	for _, log := range []RetryLog{
+		{},
+		{{Started: time.Now(), Wait: 0}},
+		{{Started: time.Now(), Wait: 1, DurationMS: -1}},
+		{{Wait: 1}},
+		make(RetryLog, 6),
+	} {
+		valid.Runs = []Record{{Attempts: 6, RetryLog: &log}}
+		if validateState(valid) == nil {
+			t.Error("malformed retry log accepted")
 		}
 	}
 }

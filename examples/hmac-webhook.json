@@ -1,0 +1,46 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "时间和签名合并到一个头",
+    "notes": "示例使用保留域名。请按所接入服务的签名协议调整规则并选择自己的测试密钥。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://example.invalid/webhook",
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": "{\"event\":\"demo\",\"id\":7}",
+        "expect": "200-299",
+        "tls": "standard"
+      },
+      "auth": {
+        "type": "hmac",
+        "secretRef": "{{secret.HOOK_KEY}}",
+        "signing": {
+          "algorithm": "sha256",
+          "keyEncoding": "text",
+          "encoding": "hex",
+          "message": "{{timestamp}}.{{body}}",
+          "signatureHeader": "X-Webhook-Signature",
+          "signatureValue": "t={{timestamp}},v1={{signature}}",
+          "timestampFormat": "unix"
+        }
+      },
+      "output": {
+        "type": "response"
+      }
+    },
+    "policy": {
+      "timeout": 30
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "定时发送事件",
+    "notes": "每小时触发 report.ready，联动已启用且订阅同名事件的任务。",
+    "enabled": false,
+    "trigger": {
+      "type": "interval",
+      "every": 3600,
+      "zone": "Asia/Shanghai"
+    },
+    "action": {
+      "type": "event",
+      "event": {
+        "name": "report.ready",
+        "data": "{{date}}"
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

@@ -11,14 +11,11 @@ import (
 	"autotask/internal/core"
 	"autotask/internal/entries"
 	"autotask/internal/plan"
+	"autotask/internal/run"
 )
 
 type revision struct {
 	Revision int `json:"revision"`
-}
-type definition struct {
-	Format string    `json:"format"`
-	Task   plan.Spec `json:"task"`
 }
 
 func (s *Server) routes() {
@@ -27,6 +24,37 @@ func (s *Server) routes() {
 	handle("POST /api/login", s.login)
 	handle("POST /api/logout", s.logout)
 	handle("GET /api/state", s.state)
+	handle("POST /api/notifications/test", func(w http.ResponseWriter, r *http.Request) {
+		var x core.TestPushInput
+		if !decode(w, r, &x) {
+			return
+		}
+		v, err := e.TestPush(r.Context(), x)
+		reply(w, 200, v, err)
+	})
+	handle("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		var x core.Settings
+		if !decode(w, r, &x) {
+			return
+		}
+		saved, err := e.SetSettings(x)
+		reply(w, 200, saved, err)
+	})
+	handle("PUT /api/permissions/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			Revision *int  `json:"revision"`
+			Enabled  *bool `json:"enabled"`
+		}
+		if !decode(w, r, &v) {
+			return
+		}
+		if v.Revision == nil || *v.Revision < 0 || v.Enabled == nil {
+			problem(w, 400, "请提供权限版本和开关状态")
+			return
+		}
+		saved, err := e.SetPermission(r.PathValue("name"), *v.Enabled, *v.Revision)
+		reply(w, 200, saved, err)
+	})
 	handle("PUT /api/limits", func(w http.ResponseWriter, r *http.Request) {
 		var v core.Limits
 		if !decode(w, r, &v) {
@@ -55,6 +83,14 @@ func (s *Server) routes() {
 		}
 		v, err := e.Inspect(spec)
 		reply(w, 200, v, err)
+	})
+	handle("POST /api/preview-signing", func(w http.ResponseWriter, r *http.Request) {
+		var rule plan.Signing
+		if !decode(w, r, &rule) {
+			return
+		}
+		preview, err := run.PreviewSigning(rule)
+		reply(w, 200, preview, err)
 	})
 	handle("POST /api/preview", func(w http.ResponseWriter, r *http.Request) {
 		var trigger plan.Trigger
@@ -124,11 +160,11 @@ func (s *Server) routes() {
 		reply(w, 200, batch, err)
 	})
 	handle("POST /api/definition", func(w http.ResponseWriter, r *http.Request) {
-		var d definition
+		var d plan.Definition
 		if !decode(w, r, &d) {
 			return
 		}
-		if d.Format != "autotask/v1" && d.Format != "autotask/v2" {
+		if d.Format != plan.DefinitionFormat {
 			problem(w, 400, "不支持的任务文件格式")
 			return
 		}
@@ -156,7 +192,7 @@ func (s *Server) routes() {
 		}
 		task.Enabled = false
 		w.Header().Set("Content-Disposition", `attachment; filename="autotask-`+task.ID+`.json"`)
-		reply(w, 200, definition{Format: "autotask/v2", Task: task.Spec}, nil)
+		reply(w, 200, plan.Definition{Format: plan.DefinitionFormat, Task: task.Spec}, nil)
 	})
 	handle("PUT /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
@@ -198,7 +234,7 @@ func (s *Server) routes() {
 		task, err := e.Toggle(r.PathValue("id"), v.Revision, *v.Enabled)
 		reply(w, 200, task, err)
 	})
-	handle("POST /api/tasks/{id}/run", func(w http.ResponseWriter, r *http.Request) {
+	handle("POST /api/tasks/{id}/preview", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
 			revision
 			Params map[string]string `json:"params"`
@@ -206,7 +242,25 @@ func (s *Server) routes() {
 		if !decode(w, r, &v) {
 			return
 		}
-		id, err := e.Run(r.PathValue("id"), v.Revision, v.Params)
+		preview, err := e.PreviewRun(r.PathValue("id"), v.Revision, v.Params)
+		reply(w, 200, preview, err)
+	})
+	handle("POST /api/tasks/{id}/run", func(w http.ResponseWriter, r *http.Request) {
+		var v struct {
+			revision
+			Params map[string]string `json:"params"`
+			Review *string           `json:"review"`
+		}
+		if !decode(w, r, &v) {
+			return
+		}
+		var id string
+		var err error
+		if v.Review != nil {
+			id, err = e.RunReviewed(r.PathValue("id"), v.Revision, v.Params, *v.Review)
+		} else {
+			id, err = e.Run(r.PathValue("id"), v.Revision, v.Params)
+		}
 		reply(w, 202, map[string]string{"id": id}, err)
 	})
 	handle("GET /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) {

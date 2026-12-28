@@ -6,9 +6,10 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"time"
 )
 
-// DownloadPool is shared by downloads and encrypted backups. A permit covers
+// DownloadPool is shared by downloads and version archives. A permit covers
 // a request until its response body closes. Waiters enter in FIFO order.
 type DownloadPool struct {
 	mu          sync.Mutex
@@ -125,21 +126,24 @@ func (b *slotBody) Close() (err error) {
 // Transfer is a point-in-time copy. Active records are read from memory,
 // so a large transfer never causes a stream of progress writes to the journal.
 type Transfer struct {
-	Mode      string `json:"mode"`
-	Received  int64  `json:"received"`
-	Total     int64  `json:"total"`
-	Parts     int    `json:"parts"`
-	Completed int    `json:"completed"`
-	Active    int    `json:"active"`
-	Peak      int    `json:"peak"`
-	Retries   int    `json:"retries"`
-	Reused    int    `json:"reused,omitempty"`
-	Fallback  string `json:"fallback,omitempty"`
+	Mode              string  `json:"mode"`
+	Received          int64   `json:"received"`
+	Total             int64   `json:"total"`
+	Parts             int     `json:"parts"`
+	Completed         int     `json:"completed"`
+	Active            int     `json:"active"`
+	Peak              int     `json:"peak"`
+	Requests          int     `json:"requests"`
+	RequestsPerSecond float64 `json:"requestsPerSecond,omitempty"`
+	Retries           int     `json:"retries"`
+	Reused            int     `json:"reused,omitempty"`
+	Fallback          string  `json:"fallback,omitempty"`
 }
 
 type Progress struct {
-	mu   sync.Mutex
-	data Transfer
+	mu          sync.Mutex
+	data        Transfer
+	first, last time.Time
 }
 type progressKey struct{}
 
@@ -160,6 +164,15 @@ func (p *Progress) Snapshot() *Transfer {
 		return nil
 	}
 	d := p.data
+	// Freeze the window at the last response close. Hashing, publication
+	// and delivery of notifications are not part of the request rate.
+	end := p.last
+	if d.Active > 0 {
+		end = time.Now()
+	}
+	if elapsed := end.Sub(p.first); d.Requests > 0 && elapsed >= time.Second {
+		d.RequestsPerSecond = float64(d.Requests) / elapsed.Seconds()
+	}
 	return &d
 }
 func (p *Progress) Reset() {
@@ -168,6 +181,7 @@ func (p *Progress) Reset() {
 	}
 	p.mu.Lock()
 	p.data = Transfer{}
+	p.first, p.last = time.Time{}, time.Time{}
 	p.mu.Unlock()
 }
 func (p *Progress) start(mode string, total int64, parts int, fallback string) {
@@ -184,7 +198,19 @@ func (p *Progress) connections(n int) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if n > 0 {
+		if p.data.Requests == 0 {
+			p.first = time.Now()
+			if p.data.Mode == "" {
+				p.data.Mode = "request"
+			}
+		}
+		p.data.Requests += n
+	}
 	p.data.Active += n
+	if p.data.Active == 0 {
+		p.last = time.Now()
+	}
 	p.data.Peak = max(p.data.Peak, p.data.Active)
 }
 func (p *Progress) count(bytes int64, completed, retries int) {

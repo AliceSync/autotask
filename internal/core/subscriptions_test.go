@@ -126,7 +126,7 @@ func TestSubscriptionRoundTripAndJournal(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	open := func(dir string) *Engine {
-		e, err := newEngine(dir, 2, run.Runner{Roots: roots, AllowPrivate: true})
+		e, err := startEngine(dir, Limits{Workers: 2}, run.Runner{Roots: roots, AllowPrivate: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -233,7 +233,7 @@ func TestSubscriptionRoundTripAndJournal(t *testing.T) {
 	if err := os.Rename(filepath.Join(crash, "vault.key"), filepath.Join(crash, "missing.key")); err != nil {
 		t.Fatal(err)
 	}
-	if wrong, err := Open(crash, 1, false, false); err == nil {
+	if wrong, err := Open(crash, Options{Limits: Limits{Workers: 1}}); err == nil {
 		wrong.Close()
 		t.Fatal("accepted missing key for inbox alone")
 	}

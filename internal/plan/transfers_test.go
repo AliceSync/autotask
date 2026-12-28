@@ -1,10 +1,8 @@
 package plan
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestTransferValidation(t *testing.T) {
@@ -43,50 +41,29 @@ func TestTransferValidation(t *testing.T) {
 	}
 }
 
-func TestBackupValidationAndNoExportedKey(t *testing.T) {
-	var s Spec
-	if err := json.Unmarshal([]byte(`{"name":"test","action":{"type":"backup","backup":{"server":"https://example.invalid/base/","secretRef":"{{secret.DEMO}}"}}}`), &s); err != nil {
-		t.Fatal(err)
-	}
+func TestArchiveOptions(t *testing.T) {
+	s := signingSpec()
+	s.Action.Output = &Output{Type: "archive", Connections: 3, SaveAs: "snapshot.dat", MediaType: "application/octet-stream", MinBytes: 20, RangePolicy: "range"}
 	s.Defaults()
-	if err := s.Validate(); err != nil {
+	if err := s.Validate(); err != nil || s.Action.Output.MaxMB != 128 {
 		t.Fatal(err)
 	}
-	if s.Action.Type != "http" || s.Action.Output.Type != "archive" || s.Action.Output.MaxMB != 128 || s.Action.Request.URL != "https://example.invalid/base/api/backup" || strings.Join(s.SecretNames(), ",") != "DEMO" {
-		t.Fatal("backup defaults")
-	}
-	if s.Ready(Capabilities{}, func(string) bool { return false }) == nil {
-		t.Fatal("missing key not rejected")
-	}
-	a, err := s.Render(Variables{Time: time.Now(), TaskID: "task", RunID: "run", Secrets: func(key string) (string, bool) { return "unpublished-test", key == "DEMO" }})
-	if err != nil || a.Auth.Value != "unpublished-test" || s.Action.Auth.Value != "" {
-		t.Fatal("bad rendering")
-	}
-	if b, err := json.Marshal(a); err != nil || strings.Contains(string(b), "unpublished-test") {
-		t.Fatal("leaked key")
-	}
-	for _, bad := range []string{"http://example.invalid", "https://host/api/backup", "https://user:password@host/", "https://host?x=1", "https://{{bad}}.invalid", "https://host/%2e%2e", "https://host/#frag", "https://host/../x", "https://host/foo\\bar", "https://host/abc?", "https://host/api/time"} {
-		spec := s.Clone()
-		spec.Action.Request.URL = bad + "/api/backup"
-		if spec.Validate() == nil {
-			t.Fatal(bad)
-		}
-	}
-	for _, change := range []func(*Spec){
-		func(v *Spec) { v.Action.Auth.SecretRef = "literal" },
-		func(v *Spec) { v.Action.Auth.SecretRef = "Bearer {{secret.TEST}}" },
-		func(v *Spec) { v.Action.Output.Keep = 1 },
-		func(v *Spec) { v.Action.Output.MaxMB = 5000 },
-		func(v *Spec) { v.Trigger = Trigger{Type: "interval", Every: 5} },
-		func(v *Spec) { v.Action.Event = &Event{Name: "bad"} },
+	for _, f := range []func(*Output){
+		func(o *Output) { o.MediaType = "invalid" }, func(o *Output) { o.MinBytes = -1 }, func(o *Output) { o.MinBytes = 1 << 31 }, func(o *Output) { o.RangePolicy = "invalid" }, func(o *Output) { o.SaveAs = "receipt.json" }, func(o *Output) { o.SaveAs = "SHA256SUMS.txt" }, func(o *Output) { o.SaveAs = "../file" }, func(o *Output) { o.Replace = true },
 	} {
-		x := s.Clone()
-		change(&x)
-		if x.Validate() == nil {
-			t.Fatal("invalid backup accepted")
+		bad := s.Clone()
+		f(bad.Action.Output)
+		if bad.Validate() == nil {
+			t.Fatal(bad.Action.Output)
 		}
+	}
+	s.Action.Output.SaveAs = "{{name}}"
+	s.Params = map[string]string{"name": "receipt.json"}
+	if s.Validate() == nil {
+		t.Fatal("reserved manifest")
 	}
 }
+
 func TestEventMappingValidation(t *testing.T) {
 	s := Spec{Name: "map", Action: Action{Type: "http", Request: &Request{URL: "https://example.invalid/api"}},
 		Policy: Policy{SuccessEvent: "version.seen", SuccessData: "json", JSONPointer: "/data/items/0/code"}}
@@ -127,17 +104,17 @@ func TestComparePolicy(t *testing.T) {
 	}{
 		{"http", "", false}, {"http", "run_id", false}, {"http", "json", true}, {"http", "http_status", true},
 		{"download", "http_status", true}, {"download", "file", false}, {"download", "sha256", true},
-		{"backup", "sha256", false}, {"script", "run_id", false},
+		{"archive", "sha256", true}, {"script", "run_id", false},
 	} {
 		s := Spec{Action: Action{Type: tc.kind}, Policy: Policy{SuccessEvent: "version.ready", SuccessData: tc.mode, OnlyOnChange: true}}
 		if tc.mode == "json" {
 			s.Policy.JSONPointer = "/value"
 		}
-		if tc.kind == "download" || tc.kind == "backup" {
+		if tc.kind == "download" || tc.kind == "archive" {
 			s.Action.Type = "http"
 			s.Action.Output = &Output{Type: "file"}
-			if tc.kind == "backup" {
-				s.Action.Auth = &Auth{Type: "bitwarden-go"}
+			if tc.kind == "archive" {
+				s.Action.Output.Type = "archive"
 			}
 		}
 		if err := s.checkHandoff(); (err == nil) != tc.valid {

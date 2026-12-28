@@ -1,5 +1,5 @@
 {
-  "format": "autotask/v2",
+  "format": "autotask/v3",
   "task": {
     "name": "接收新增版本数量",
     "enabled": false,

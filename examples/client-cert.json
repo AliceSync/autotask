@@ -1,0 +1,33 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "客户端证书与 Bearer",
+    "notes": "组合 mTLS 与 Bearer 请求。证书链 PEM、私钥 PEM 和令牌分别存入密钥库。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/private/status",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      },
+      "auth": {
+        "type": "bearer",
+        "secretRef": "{{secret.SERVICE_TOKEN}}"
+      },
+      "identity": {
+        "certRef": "{{secret.CLIENT_CERT}}",
+        "keyRef": "{{secret.CLIENT_KEY}}"
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

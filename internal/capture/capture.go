@@ -17,11 +17,10 @@ import (
 )
 
 type Draft struct {
-	Format       string       `json:"format"`
-	Request      plan.Request `json:"request"`
-	Warnings     []string     `json:"warnings"`
-	Removed      []string     `json:"removed"`
-	BackupServer string       `json:"backupServer,omitempty"`
+	Format   string       `json:"format"`
+	Request  plan.Request `json:"request"`
+	Warnings []string     `json:"warnings"`
+	Removed  []string     `json:"removed"`
 }
 type Batch struct {
 	Drafts  []Draft `json:"drafts"`
@@ -134,6 +133,11 @@ func scrubValues(raw string) (string, bool) {
 	}
 	return strings.Join(fields, "&"), true
 }
+
+// Discard common one-time signing fields. The capture cannot tell us the
+// server's canonical message, algorithm or signing key.
+var ephemeralHeader = regexp.MustCompile(`(?i)(?:^|[-_])(?:time[-_]?stamp|nonce|signature|hmac|sign|sig)(?:$|[-_])`)
+
 func (d *Draft) sanitize() error {
 	r := &d.Request
 	r.Method = strings.ToUpper(strings.TrimSpace(r.Method))
@@ -168,15 +172,6 @@ func (d *Draft) sanitize() error {
 	if template.MatchString(r.URL) {
 		return errors.New("导入地址含有动态变量，请先替换为固定地址")
 	}
-	// A recorded signature is single-use. Offer only the fixed service
-	// address to an explicitly selected, disabled backup template.
-	if r.Method == "GET" && r.Body == "" && strings.HasSuffix(r.URL, "/api/backup") && u.RawQuery == "" && !u.ForceQuery &&
-		d.hasHeader("X-Backup-Nonce") && d.hasHeader("X-Backup-Timestamp") && d.hasHeader("X-Backup-Signature") {
-		if base, e := plan.BackupRoot(r.URL); e == nil {
-			d.BackupServer = base
-			d.warn("识别到 Bitwarden-go 备份请求。签名仅用一次，请用密文备份模板并重新选择自己的密钥")
-		}
-	}
 	var clean []plan.Header
 	for _, h := range r.Headers {
 		h.Name = strings.TrimSpace(h.Name)
@@ -184,8 +179,8 @@ func (d *Draft) sanitize() error {
 			d.warn("已忽略 Host、长度、连接控制或非法请求头")
 			continue
 		}
-		if strings.EqualFold(h.Name, "X-Backup-Timestamp") || strings.EqualFold(h.Name, "X-Backup-Nonce") || strings.EqualFold(h.Name, "X-Backup-Signature") {
-			d.warn("已移除备份时间戳、随机数和签名，不可重放")
+		if ephemeralHeader.MatchString(h.Name) || (strings.EqualFold(h.Name, "Authorization") && strings.HasPrefix(strings.ToLower(strings.TrimSpace(h.Value)), "hmac ")) {
+			d.warn("已忽略旧签名、时间戳或随机数。请按服务端约定配置 HMAC 动态签名，抓包无法确定签名算法")
 			continue
 		}
 		if plan.SensitiveHeader(h.Name) {

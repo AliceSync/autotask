@@ -1,3 +1,7 @@
+import {manageDialog,saving} from './dialogs.js';
+export {saving};
+export {setFieldText,fieldText} from './dialogs.js';
+
 export const $ = (q, root = document) => root.querySelector(q);
 export const $$ = (q, root = document) => [...root.querySelectorAll(q)];
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({
@@ -56,7 +60,7 @@ const paths = {
   folder:'M3 6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',
   subscription:'M4 4a16 16 0 0 1 16 16M4 10a10 10 0 0 1 10 10M6 17a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z',
   inbox:'M3 13l3.2-9h11.6l3.2 9v7H3zM3 13h5l2 3h4l2-3h5',
-  backup:'M4 8V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3M3 8h18v4H3zM5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7m-9 4h4',
+  archive:'M4 8V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3M3 8h18v4H3zM5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7m-9 4h4',
   lock:'M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Zm2 0V7a4 4 0 0 1 8 0v3m-4 4v3'
 };
 export function icon(name, size=18) {
@@ -82,9 +86,9 @@ export function format(t, full=false) {
   const d = new Date(t);
   return (full?d.getFullYear()+'-':'')+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+[d.getHours(),d.getMinutes(),d.getSeconds()].map(pad).join(':');
 }
-export function duration(r) {
+export function duration(r,now=Date.now()) {
   if(!r.started) return '—';
-  const ms = Math.max(0,new Date(r.ended||Date.now()) - new Date(r.started));
+  const ms = Math.max(0,new Date(r.ended||now) - new Date(r.started));
   if(ms<1000) return ms+' ms';
   if(ms<60000) return (ms/1000).toFixed(1)+' 秒';
   return Math.floor(ms/60000)+' 分 '+Math.floor(ms%60000/1000)+' 秒';
@@ -130,26 +134,62 @@ export function toast(text,bad=false) {
   },bad?6200:3500);
 }
 export function modal(dialog,title,body,footer='',kind='') {
-  if (dialog.open) dialog.close();
+  if(dialog.open){
+    if(dialog.querySelector('#editor,[data-draft]')||dialog.hasAttribute('aria-busy'))throw new Error('请先完成当前编辑');
+    dialog.close();
+  }
   dialog.className=kind;
-  dialog.innerHTML=`<div class="modal-head"><h2 id="${dialog.id}Title">${esc(title)}</h2><button type="button" class="icon-btn" data-dismiss aria-label="关闭">${icon("close",21)}</button></div>${body}${footer?`<div class="modal-foot">${footer}</div>`:""}`;
-  dialog.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=()=>dialog.close());
+  dialog.removeAttribute('aria-busy');
+  dialog.innerHTML=`<div class="modal-head"><h2 id="${dialog.id}Title">${esc(title)}</h2><button type="button" class="icon-btn dialog-close" data-dismiss aria-label="关闭" title="关闭 (Esc)">${icon("close",21)}</button></div>${body}${footer?`<div class="modal-foot">${footer}</div>`:""}`;
+  manageDialog(dialog,sections=>confirmDiscard(dialog,title,sections));
   dialog.showModal();
 }
 export const cancelBtn='<button type="button" class="btn" data-dismiss>取消</button>';
-export function ask(title,message,yes='确认',danger=false) {
+function decision(title,message,yes,{danger=false,discard=false,sections=[],symbol='info'}={}) {
+  const d=$('#confirm');
+  if(d.open)return Promise.resolve(false);
   return new Promise(resolve=>{
-    const d=$('#confirm');
-    modal(d,title,'<div class="modal-body"><p class="question">'+esc(message)+'</p></div>',cancelBtn+'<button class="btn '+(danger?'danger':'primary')+'" id="accept">'+esc(yes)+'</button>','small');
+    const body=`<div class="modal-body confirm-body">
+      <div class="confirm-symbol">${icon(symbol,23)}</div>
+      <div class="confirm-text">
+        <p id="confirmMessage">${esc(message)}</p>
+        ${sections.length?`<div class="change-list">${sections.map(label=>`<span>${esc(label)}</span>`).join('')}</div>`:''}
+      </div>
+    </div>`;
+    const actions=discard?
+      '<button type="button" class="btn discard-btn" id="accept">放弃修改</button><button type="button" class="btn primary" data-dismiss autofocus>继续编辑</button>':
+      cancelBtn+'<button type="button" class="btn '+(danger?'danger':'primary')+'" id="accept">'+esc(yes)+'</button>';
+    modal(d,title,body,actions,'small decision'+(discard?' discard':danger?' critical':''));
+    d.setAttribute('aria-describedby','confirmMessage');
     let result=false;
     $('#accept',d).onclick=()=>{result=true;d.close()};
-    d.addEventListener('close',()=>resolve(result),{once:true});
+    d.addEventListener('close',()=>{
+      d.removeAttribute('aria-describedby');
+      resolve(result);
+    },{once:true});
   });
 }
+function confirmDiscard(dialog,title,sections){
+  const task=$('#taskName',dialog)?.value.trim();
+  const message=sections.length?
+    (task?'「'+task+'」':'当前任务')+'还有修改未保存。放弃后将丢失本次编辑的内容。':
+    $('#runForm',dialog)?'本次运行的临时参数已修改。放弃后，任务的默认参数保持不变。':
+    '「'+title+'」中的内容还没有保存。放弃后将丢失本次修改。';
+  return decision('有未保存的修改',message,'放弃修改',{discard:true,sections,symbol:'edit'});
+}
+export function ask(title,message,yes='确认',danger=false,symbol){
+  return decision(title,message,yes,{danger,symbol:symbol||(danger?'alert':'info')});
+}
 export async function guarded(button,action) {
-  if (button.disabled) return;
-  button.disabled=true;
-  try{await action()}catch(err){toast(err.message,true)}finally{button.disabled=false}
+  if(button.disabled||button.getAttribute('aria-disabled')==='true')return;
+  // Native disabled drops focus before showModal can remember its opener.
+  // Block duplicate actions without disturbing keyboard focus.
+  button.setAttribute('aria-disabled','true');
+  const release=button.form&&button.type==='submit'?saving(button):null;
+  try{await action()}catch(err){toast(err.message,true)}finally{
+    release?.();
+    button.removeAttribute('aria-disabled');
+  }
 }
 export async function copyText(value) {
   try {await navigator.clipboard.writeText(value);toast('已复制')}

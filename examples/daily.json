@@ -1,0 +1,27 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "工作日接口检查",
+    "notes": "周一至周五 09:00 发送 GET 请求，检查响应状态码。",
+    "enabled": false,
+    "trigger": {
+      "type": "cron",
+      "cron": "0 9 * * 1-5",
+      "zone": "Asia/Shanghai"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/health",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

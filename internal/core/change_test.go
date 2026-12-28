@@ -47,7 +47,7 @@ func TestOnlyOnChangePersistence(t *testing.T) {
 	}
 	path := dir(t)
 	start := func(path string) *Engine {
-		x, err := newEngine(path, 2, f)
+		x, err := startEngine(path, Limits{Workers: 2}, f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +182,7 @@ func TestOnlyOnChangeBusyAndEdit(t *testing.T) {
 		}
 		return run.Result{Payload: "same"}, nil
 	}
-	e, err := newEngine(dir(t), 2, f)
+	e, err := startEngine(dir(t), Limits{Workers: 2}, f)
 	if err != nil {
 		t.Fatal(err)
 	}

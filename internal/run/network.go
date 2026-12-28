@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	errNetwork  = errors.New("目标地址受网络策略限制，私网和回环需要 -allow-private，链路本地等地址始终禁止")
+	errNetwork  = errors.New("目标地址受限。访问私网或回环地址请在「实例设置」开启私网访问，链路本地等特殊地址始终禁止")
 	errRedirect = errors.New("已阻止跨源重定向或超过 5 次重定向")
 	errProtocol = errors.New("不支持协商出的协议")
 )
@@ -52,48 +52,20 @@ func permitted(ip netip.Addr, private bool) bool {
 	return true
 }
 
-// Resolve once, validate the entire answer set, then connect to a numeric IP.
-// Never inherit a proxy from the process environment.
-func (r Runner) dial(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, errNetwork
-	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return nil, err
-	}
-	if len(ips) == 0 {
-		return nil, errNetwork
-	}
-	for _, ip := range ips {
-		if !permitted(ip, r.AllowPrivate) {
-			return nil, errNetwork
-		}
-	}
-	d := net.Dialer{Timeout: 5 * time.Second}
-	for _, ip := range ips {
-		var conn net.Conn
-		conn, err = d.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-		if err == nil {
-			return conn, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-	}
-	return nil, err
-}
-
 func (r Runner) transport(profile string) (http.RoundTripper, error) {
 	if profile != "" && profile != "standard" {
+		if r.DisableUTLS {
+			return nil, errors.New("浏览器 TLS 已关闭")
+		}
 		return r.browserTransport(profile)
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: r.Roots}
+	if r.certificate != nil {
+		cfg.Certificates = []tls.Certificate{*r.certificate}
 	}
 	return &http.Transport{
 		DialContext: r.dial, DisableKeepAlives: true, ForceAttemptHTTP2: true,
-		TLSClientConfig:    &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: r.Roots},
+		TLSClientConfig:    cfg,
 		DisableCompression: true, MaxResponseHeaderBytes: 256 << 10, TLSHandshakeTimeout: 12 * time.Second,
 	}, nil
 }
@@ -113,7 +85,7 @@ func redirects(follow bool) func(*http.Request, []*http.Request) error {
 
 // Never return url.Error.Error(): it includes the request URL and query.
 func networkError(err error) error {
-	for _, e := range []error{context.Canceled, context.DeadlineExceeded, errNetwork, errRedirect, errProtocol} {
+	for _, e := range []error{context.Canceled, context.DeadlineExceeded, errNetwork, errRedirect, errProtocol, errProxy, errProxyAuth, errDoH, errResolve, errAuthInput, errChallenge, errSigning} {
 		if errors.Is(err, e) {
 			return e
 		}

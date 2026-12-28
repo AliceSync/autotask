@@ -1,0 +1,30 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "Cookie 认证",
+    "notes": "向已授权的站点发送一个具名 Cookie。只需选择存放值的密钥。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/dashboard",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      },
+      "auth": {
+        "type": "cookie",
+        "secretRef": "{{secret.SESSION_VALUE}}",
+        "parameter": "session"
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

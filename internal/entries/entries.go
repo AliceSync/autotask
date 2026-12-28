@@ -14,14 +14,15 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"autotask/internal/jsondata"
 	"autotask/internal/plan"
 )
 
 const (
-	MaxBytes  = 2 << 20
+	MaxBytes  = jsondata.MaxBytes
 	MaxItems  = 500
-	MaxDepth  = 48
-	MaxTokens = 120000
+	MaxDepth  = jsondata.MaxDepth
+	MaxTokens = jsondata.MaxTokens
 )
 
 var (

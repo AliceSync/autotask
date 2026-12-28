@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -21,68 +20,89 @@ import (
 )
 
 var (
-	ErrMissing  = errors.New("未找到该记录")
-	ErrConflict = errors.New("配置已被修改，请重新载入再编辑")
-	ErrBusy     = errors.New("该任务正在运行或排队")
-	ErrFull     = errors.New("执行队列已满")
-	ErrPaused   = errors.New("调度器已暂停，请先恢复")
-	ErrStopped  = errors.New("服务正在停止")
-	ErrStorage  = errors.New("保存状态失败，已暂停接收新运行，请检查磁盘空间及权限")
+	ErrMissing       = errors.New("未找到该记录")
+	ErrConflict      = errors.New("配置已被修改，请重新载入再编辑")
+	ErrReviewExpired = errors.New("本次预检已失效，请重新预检。若已提交，请先核对运行历史")
+	ErrReviewChanged = errors.New("本次参数、联动任务、密钥或实例设置已变化，请重新预检后再确认运行")
+	ErrBusy          = errors.New("该任务正在运行或排队")
+	ErrFull          = errors.New("执行队列已满")
+	ErrPaused        = errors.New("调度器已暂停，请先恢复")
+	ErrStopped       = errors.New("服务正在停止")
+	ErrStorage       = errors.New("保存状态失败，已暂停接收新运行，请检查磁盘空间及权限")
 )
 
 const queueLimit = 64
 
+// RetryAttempt records only timing and status codes for a failed attempt
+// that was scheduled to retry. No headers, body, arguments, or raw errors.
+type RetryAttempt struct {
+	Started    time.Time `json:"started"`
+	DurationMS int64     `json:"durationMs"`
+	Wait       int       `json:"wait"`
+	Timeout    bool      `json:"timeout,omitempty"`
+	HTTPStatus int       `json:"httpStatus,omitempty"`
+	ExitCode   int       `json:"exitCode,omitempty"`
+}
+
+// A log is immutable once published, preserving comparable journal records.
+type RetryLog []RetryAttempt
+
 type Record struct {
-	ID        string     `json:"id"`
-	TaskID    string     `json:"taskId"`
-	Name      string     `json:"name"`
-	Type      string     `json:"type"`
-	Revision  int        `json:"revision"`
-	Source    string     `json:"source"`
-	EventName string     `json:"eventName,omitempty"`
-	ParentID  string     `json:"parentId,omitempty"`
-	RootID    string     `json:"rootId,omitempty"`
-	Status    string     `json:"status"`
-	Queued    time.Time  `json:"queued"`
-	Started   *time.Time `json:"started,omitempty"`
-	Ended     *time.Time `json:"ended,omitempty"`
-	Attempts  int        `json:"attempts"`
-	Error     string     `json:"error,omitempty"`
-	Result    run.Result `json:"result"`
+	RetryLog      *RetryLog  `json:"retryLog,omitempty"`
+	Notifications *Report    `json:"notifications,omitempty"`
+	ID            string     `json:"id"`
+	TaskID        string     `json:"taskId"`
+	Name          string     `json:"name"`
+	Type          string     `json:"type"`
+	Revision      int        `json:"revision"`
+	Source        string     `json:"source"`
+	EventName     string     `json:"eventName,omitempty"`
+	ParentID      string     `json:"parentId,omitempty"`
+	RootID        string     `json:"rootId,omitempty"`
+	Status        string     `json:"status"`
+	Queued        time.Time  `json:"queued"`
+	Started       *time.Time `json:"started,omitempty"`
+	Ended         *time.Time `json:"ended,omitempty"`
+	Attempts      int        `json:"attempts"`
+	RetryAt       *time.Time `json:"retryAt,omitempty"` // live only, never replayed after restart
+	Error         string     `json:"error,omitempty"`
+	Result        run.Result `json:"result"`
 }
 
 type TaskItem struct {
-	ID          string       `json:"id"`
-	Revision    int          `json:"revision"`
-	Name        string       `json:"name"`
-	Notes       string       `json:"notes,omitempty"`
-	Type        string       `json:"type"`
-	Enabled     bool         `json:"enabled"`
-	Trigger     plan.Trigger `json:"trigger"`
-	Next        *time.Time   `json:"next,omitempty"`
-	Updated     time.Time    `json:"updated"`
-	Blocked     string       `json:"blocked,omitempty"`
-	Unread      int          `json:"unread,omitempty"`
-	Checkpoint  bool         `json:"checkpoint,omitempty"`
-	Destination string       `json:"destination,omitempty"`
+	Notify            *plan.Notify `json:"notify,omitempty"`
+	ID                string       `json:"id"`
+	Revision          int          `json:"revision"`
+	Name              string       `json:"name"`
+	Notes             string       `json:"notes,omitempty"`
+	Type              string       `json:"type"`
+	Enabled           bool         `json:"enabled"`
+	Trigger           plan.Trigger `json:"trigger"`
+	Next              *time.Time   `json:"next,omitempty"`
+	Updated           time.Time    `json:"updated"`
+	Blocked           string       `json:"blocked,omitempty"`
+	BlockedPermission string       `json:"blockedPermission,omitempty"`
+	Unread            int          `json:"unread,omitempty"`
+	Checkpoint        bool         `json:"checkpoint,omitempty"`
+	Destination       string       `json:"destination,omitempty"`
 }
 type Snapshot struct {
-	Tasks        []TaskItem        `json:"tasks"`
-	Runs         []Record          `json:"runs"`
-	Secrets      []string          `json:"secrets"`
-	Capabilities plan.Capabilities `json:"capabilities"`
-	Workers      int               `json:"workers"`
-	Limits       Limits            `json:"limits"`
-	Running      int               `json:"running"`
-	Downloading  int               `json:"downloading"`
-	Connections  int               `json:"connections"`
-	Paused       bool              `json:"paused"`
-	Fault        bool              `json:"fault"`
-	Now          time.Time         `json:"now"`
-	Started      time.Time         `json:"started"`
-	Directory    string            `json:"directory"`
-	Inbox        InboxStats        `json:"inbox"`
-	HistoryLimit int               `json:"historyLimit"`
+	Settings     Settings    `json:"settings"`
+	Tasks        []TaskItem  `json:"tasks"`
+	Runs         []Record    `json:"runs"`
+	Secrets      []string    `json:"secrets"`
+	Capabilities Permissions `json:"capabilities"`
+	Limits       Limits      `json:"limits"`
+	Running      int         `json:"running"`
+	Downloading  int         `json:"downloading"`
+	Connections  int         `json:"connections"`
+	Paused       bool        `json:"paused"`
+	Fault        bool        `json:"fault"`
+	Now          time.Time   `json:"now"`
+	Started      time.Time   `json:"started"`
+	Directory    string      `json:"directory"`
+	Inbox        InboxStats  `json:"inbox"`
+	HistoryLimit int         `json:"historyLimit"`
 }
 
 type executor interface {
@@ -90,6 +110,15 @@ type executor interface {
 	Capabilities() plan.Capabilities
 }
 type Engine struct {
+	permissions          Permissions
+	reviews              [512]manualReview
+	reviewSlot           int
+	keyRevision          uint64 // local to this process, counts successful vault updates
+	scope                accessScope
+	deliveries           chan attemptNotice
+	deliveryCtx          context.Context
+	stopDelivery         context.CancelFunc
+	testingPush          atomic.Bool
 	verifying            atomic.Bool
 	checkpoints          map[string]bool
 	mu                   sync.Mutex
@@ -109,19 +138,6 @@ type Engine struct {
 	queue                []*job
 }
 
-func Open(dir string, workers int, exec, private bool) (*Engine, error) {
-	if workers < 1 || workers > 16 {
-		return nil, errors.New("并发数应为 1–16")
-	}
-	return OpenWithLimits(dir, Limits{Workers: workers}, exec, private)
-}
-
-func newEngine(dir string, workers int, runner executor) (*Engine, error) {
-	if workers < 1 || workers > 16 {
-		return nil, errors.New("并发数应为 1–16")
-	}
-	return startEngine(dir, Limits{Workers: workers}, runner)
-}
 func startEngine(dir string, override Limits, runner executor) (*Engine, error) {
 	if _, err := chooseLimits(nil, override); err != nil {
 		return nil, err
@@ -144,10 +160,10 @@ func startEngine(dir string, override Limits, runner executor) (*Engine, error) 
 		db.lock.Close()
 		return nil, err
 	}
-	s.Version = schemaVersion
 	now := time.Now()
 	for i := range s.Runs {
 		r := &s.Runs[i]
+		r.Notifications.interrupt()
 		if r.Ended == nil {
 			r.Status = "interrupted"
 			r.Ended = &now
@@ -160,13 +176,20 @@ func startEngine(dir string, override Limits, runner executor) (*Engine, error) 
 		return nil, err
 	}
 	e := &Engine{state: s, runner: runner, db: db, active: map[string]*job{}, limits: limits, pool: pool, stop: make(chan struct{}), start: now}
+	e.permissions = s.Permissions.effective(runner.Capabilities())
+	e.scope.apply(e.permissions.Capabilities)
 	e.checkpoints = make(map[string]bool)
 	for _, t := range s.Tasks {
-		if run.HasCheckpoint(filepath.Join(dir, "downloads"), t.ID) {
+		if run.HasTaskCheckpoint(dir, t.ID) {
 			e.checkpoints[t.ID] = true
 		}
 	}
 	e.cond = sync.NewCond(&e.mu)
+	e.deliveryCtx, e.stopDelivery = context.WithCancel(context.Background())
+	e.deliveries = make(chan attemptNotice, 64)
+	for range 2 {
+		e.group.Go(e.deliver)
+	}
 	e.group.Go(e.loop)
 	for range 16 {
 		e.group.Go(e.worker)
@@ -176,12 +199,29 @@ func startEngine(dir string, override Limits, runner executor) (*Engine, error) 
 
 func validateState(s state) error {
 	bad := errors.New("任务状态不完整，已停止以保护原始文件")
-	if len(s.Tasks) > maxTasks || len(s.Vault) > 128 || len(s.LastSent) > len(s.Tasks) {
+	if s.Permissions.Revision < 0 || s.Permissions.Revision >= 1<<53-1 || s.Settings.validate() != nil || len(s.Tasks) > maxTasks || len(s.Vault) > 128 || len(s.LastSent) > len(s.Tasks) {
 		return bad
+	}
+	for _, r := range s.Runs {
+		if r.RetryAt != nil {
+			return bad
+		}
+		if r.RetryLog == nil {
+			continue
+		}
+		log := *r.RetryLog
+		if len(log) == 0 || len(log) > 5 || len(log) > r.Attempts {
+			return bad
+		}
+		for _, v := range log {
+			if v.Started.IsZero() || v.DurationMS < 0 || v.Wait < 1 || v.Wait > 3600 {
+				return bad
+			}
+		}
 	}
 	seen := map[string]bool{}
 	for _, task := range s.Tasks {
-		if task.Revision < 1 || task.ID == "" || seen[task.ID] || task.Spec.Validate() != nil {
+		if task.Revision < 1 || task.ID == "" || seen[task.ID] || task.Spec.Validate() != nil || s.Settings.checkChannels(task.Notify) != nil {
 			return bad
 		}
 		timed := task.Enabled && task.Trigger.Type != "event"
@@ -208,6 +248,8 @@ func (e *Engine) Close() error {
 		return nil
 	}
 	e.closing = true
+	e.stopDelivery()
+	close(e.deliveries)
 	close(e.stop)
 	for _, j := range e.active {
 		j.cancel()
@@ -218,6 +260,7 @@ func (e *Engine) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	defer e.db.lock.Close()
+	e.scope.apply(plan.Capabilities{})
 	if e.fault || e.db.frames > 0 {
 		return e.db.save(e.state)
 	}
@@ -245,25 +288,48 @@ func (e *Engine) persist(s state, execution bool) error {
 		return ErrStorage
 	}
 	e.state = s
-	e.fault = false
+	e.recovered()
 	return nil
 }
 
+// Recovery can come from a successful notification flush, cancellation,
+// configuration change, or the scheduler. Wake blocked workers in all cases.
+func (e *Engine) recovered() {
+	if e.fault {
+		e.fault = false
+		e.cond.Broadcast()
+	}
+}
+
 func (e *Engine) ready(t plan.Task) error {
-	if err := t.Ready(e.runner.Capabilities(), func(key string) bool { _, ok := e.state.Vault[key]; return ok }); err != nil {
+	return e.readyWith(t, e.permissions.Capabilities)
+}
+
+func (e *Engine) readyWith(t plan.Task, caps plan.Capabilities) error {
+	if err := t.Ready(caps, func(key string) bool { _, ok := e.state.Vault[key]; return ok }); err != nil {
 		return err
 	}
+	if t.Action.UsesNetwork() {
+		if err := e.checkRoute(t.Action, caps); err != nil {
+			return err
+		}
+	}
 	if r := t.Action.Request; r != nil {
-		return run.CheckHost(r.URL, e.runner.Capabilities().Private)
+		if b := t.Action.Auth; b != nil && b.Exchange != nil {
+			if err := run.CheckHost(b.Exchange.URL, caps.Private); err != nil {
+				return err
+			}
+		}
+		return run.CheckHost(r.URL, caps.Private)
 	}
 	return nil
 }
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	view := Snapshot{
+	view := Snapshot{Settings: e.state.Settings.clone(),
 		Tasks: []TaskItem{}, Runs: slices.Clone(e.state.Runs), Secrets: slices.Sorted(maps.Keys(e.state.Vault)),
-		Capabilities: e.runner.Capabilities(), Workers: e.limits.Workers, Limits: e.limits, Running: e.running, Downloading: e.downloading, Connections: e.pool.Used(), Paused: e.state.Paused, Fault: e.fault,
+		Capabilities: e.permissions, Limits: e.limits, Running: e.running, Downloading: e.downloading, Connections: e.pool.Used(), Paused: e.state.Paused, Fault: e.fault,
 		Now: time.Now(), Started: e.start, Directory: e.db.path, HistoryLimit: maxHistory,
 	}
 	if view.Secrets == nil {
@@ -272,13 +338,20 @@ func (e *Engine) Snapshot() Snapshot {
 	var unread map[string]int
 	view.Inbox, unread = inboxStats(e.state)
 	for _, t := range e.state.Tasks {
-		item := TaskItem{Unread: unread[t.ID], Checkpoint: e.checkpoints[t.ID], ID: t.ID, Revision: t.Revision, Name: t.Name, Notes: t.Notes, Type: t.Action.DisplayType(), Destination: t.Action.Destination(), Enabled: t.Enabled, Trigger: t.Trigger, Next: t.Next, Updated: t.Updated}
+		item := TaskItem{Notify: t.Notify.Clone(), Unread: unread[t.ID], Checkpoint: e.checkpoints[t.ID], ID: t.ID, Revision: t.Revision, Name: t.Name, Notes: t.Notes, Type: t.Action.DisplayType(), Destination: t.Action.Destination(), Enabled: t.Enabled, Trigger: t.Trigger, Next: t.Next, Updated: t.Updated}
+		item.Trigger.Days = slices.Clone(t.Trigger.Days)
+		item.Next = copyValue(t.Next)
+		if item.Notify != nil {
+			item.Notify.Title, item.Notify.Message = "", ""
+		}
 		if err := e.ready(t); err != nil {
 			item.Blocked = err.Error()
+			item.BlockedPermission = e.blockedPermission(t)
 		}
 		view.Tasks = append(view.Tasks, item)
 	}
 	for i := range view.Runs {
+		view.Runs[i].RetryLog = nil // attempt details are fetched on demand
 		view.Runs[i] = e.liveRecord(view.Runs[i])
 		v := &view.Runs[i]
 		v.Result.Output = ""
@@ -326,12 +399,17 @@ func (e *Engine) Verify(ctx context.Context, id string) error {
 	return run.VerifyStored(ctx, e.db.path, rec.Type, rec.TaskID, rec.ID, rec.Result)
 }
 
+func copyValue[T any](v *T) *T {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
 func taskCopy(t plan.Task) plan.Task {
 	t.Spec = t.Spec.Clone()
-	if t.Next != nil {
-		val := *t.Next
-		t.Next = &val
-	}
+	t.Next = copyValue(t.Next)
 	return t
 }
 
@@ -372,6 +450,9 @@ func (e *Engine) saveLocked(id string, revision int, spec plan.Spec) (plan.Task,
 		if keepNext {
 			task.Next = old.Next
 		}
+	}
+	if err := s.Settings.checkChannels(spec.Notify); err != nil {
+		return plan.Task{}, err
 	}
 	if task.Enabled {
 		if err := e.ready(task); err != nil {
@@ -432,7 +513,34 @@ func sameSource(a, b plan.Spec) bool {
 }
 
 func sameTrigger(a, b plan.Trigger) bool {
-	return a.Type == b.Type && a.At == b.At && a.Every == b.Every && a.Clock == b.Clock && slices.Equal(a.Days, b.Days) && a.Cron == b.Cron && a.Zone == b.Zone && a.Event == b.Event
+	if a.Type != b.Type {
+		return false
+	}
+	if a.Type == "interval" {
+		return a.Every == b.Every
+	}
+	// Compare the already validated weekly selection as a set: the WebUI
+	// displays Monday first, while a definition can list Sunday first.
+	if a.Type == "weekly" {
+		days := func(v []int) uint8 {
+			var mask uint8
+			for _, d := range v {
+				mask |= 1 << d
+			}
+			return mask
+		}
+		if days(a.Days) != days(b.Days) {
+			return false
+		}
+		a.Days, b.Days = nil, nil
+	}
+	if a.Zone == "" {
+		a.Zone = "Local"
+	}
+	if b.Zone == "" {
+		b.Zone = "Local"
+	}
+	return a.At == b.At && a.Every == b.Every && a.Clock == b.Clock && slices.Equal(a.Days, b.Days) && a.Cron == b.Cron && a.Zone == b.Zone && a.Event == b.Event
 }
 func (e *Engine) Toggle(id string, revision int, enabled bool) (plan.Task, error) {
 	e.mu.Lock()
@@ -470,7 +578,7 @@ func (e *Engine) Delete(id string, revision int) error {
 	}
 	if e.checkpoints[id] {
 		delete(e.checkpoints, id)
-		if err := run.ClearCheckpoint(filepath.Join(e.db.path, "downloads"), id); err != nil {
+		if err := run.ClearTaskCheckpoint(e.db.path, id); err != nil {
 			return errors.New("任务已删除，续传缓存未能清除，请在停止后检查下载目录")
 		}
 	}
@@ -495,7 +603,7 @@ func (e *Engine) ClearCheckpoint(id string, revision int) error {
 	if !e.checkpoints[id] {
 		return ErrMissing
 	}
-	if err := run.ClearCheckpoint(filepath.Join(e.db.path, "downloads"), id); err != nil {
+	if err := run.ClearTaskCheckpoint(e.db.path, id); err != nil {
 		return err
 	}
 	delete(e.checkpoints, id)
@@ -521,7 +629,7 @@ func (e *Engine) PutSecret(key, value string) error {
 		return errors.New("最多支持 128 个密钥")
 	}
 	s.Vault[key] = e.db.encrypt(key, value)
-	return e.commit(s)
+	return e.commitVault(s)
 }
 func (e *Engine) DeleteSecret(key string) error {
 	e.mu.Lock()
@@ -530,11 +638,22 @@ func (e *Engine) DeleteSecret(key string) error {
 	if _, ok := s.Vault[key]; !ok {
 		return ErrMissing
 	}
+	if s.Settings.uses(key) {
+		return errors.New("实例设置仍在使用该密钥，请先解除引用")
+	}
 	for _, task := range s.Tasks {
-		if task.Enabled && slices.Contains(task.SecretNames(), key) {
+		if task.Enabled && (slices.Contains(task.SecretNames(), key) || task.Action.UsesNetwork() && plan.RefName(s.Settings.route(task.Action).Proxy.SecretRef) == key) {
 			return fmt.Errorf("请先暂停引用该密钥的任务「%s」", task.Name)
 		}
 	}
 	delete(s.Vault, key)
-	return e.commit(s)
+	return e.commitVault(s)
+}
+
+func (e *Engine) commitVault(s state) error {
+	if err := e.commit(s); err != nil {
+		return err
+	}
+	e.keyRevision++
+	return nil
 }

@@ -17,10 +17,18 @@ import (
 	"sync"
 	"time"
 
+	"autotask/examples"
 	"autotask/internal/core"
+	"autotask/internal/jsondata"
+	"autotask/internal/plan"
 )
 
-//go:embed static/*
+// Only include reviewed public assets, even if a local file is left nearby.
+//
+//go:embed static/index.html static/favicon.svg static/style.css static/app.js
+//go:embed static/dialogs.js static/permissions.js static/run.js
+//go:embed static/editor.js static/ui.js static/subscriptions.js static/signing.js
+//go:embed static/network.js static/credentials.js static/notifications.js
 var assets embed.FS
 
 type Server struct {
@@ -55,7 +63,7 @@ func reply(w http.ResponseWriter, code int, v any, err error) {
 		switch {
 		case errors.Is(err, core.ErrMissing):
 			code = http.StatusNotFound
-		case errors.Is(err, core.ErrBusy), errors.Is(err, core.ErrConflict), errors.Is(err, core.ErrPaused):
+		case errors.Is(err, core.ErrBusy), errors.Is(err, core.ErrReviewChanged), errors.Is(err, core.ErrReviewExpired), errors.Is(err, core.ErrConflict), errors.Is(err, core.ErrPaused):
 			code = http.StatusConflict
 		case errors.Is(err, core.ErrStorage), errors.Is(err, core.ErrFull), errors.Is(err, core.ErrStopped):
 			code = http.StatusServiceUnavailable
@@ -71,10 +79,13 @@ func reply(w http.ResponseWriter, code int, v any, err error) {
 	jsonOut(w, code, v)
 }
 func decode(w http.ResponseWriter, r *http.Request, dest any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dest); err != nil || dec.Decode(new(any)) != io.EOF {
-		problem(w, 400, "请求不是有效 JSON、含未知字段或超过 2 MiB")
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, jsondata.MaxBytes))
+	if err != nil {
+		problem(w, 400, "读取请求失败或超过 2 MiB")
+		return false
+	}
+	if err := jsondata.UnmarshalObject(body, dest); err != nil {
+		problem(w, 400, "请求需要有效的 JSON 对象，请检查字段名大小写、重复字段或多余内容")
 		return false
 	}
 	return true
@@ -126,6 +137,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mux.ServeHTTP(w, r)
 }
+
+var builtinCatalog = sync.OnceValues(func() ([]byte, error) {
+	templates, err := examples.Catalog()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(templates)
+})
+
 func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("file")
 	if r.URL.Path == "/" {
@@ -137,8 +157,23 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 		kind = "text/html"
 	case "style.css":
 		kind = "text/css"
-	case "app.js", "editor.js", "ui.js", "subscriptions.js":
+	case "app.js", "dialogs.js", "permissions.js", "editor.js", "ui.js", "subscriptions.js", "signing.js", "network.js", "credentials.js", "notifications.js", "run.js":
 		kind = "text/javascript"
+	case "templates.js":
+		catalog, err := builtinCatalog()
+		if err != nil {
+			problem(w, 500, "任务模板校验失败")
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		fmt.Fprintf(w, "export const catalog = %s;\n", catalog)
+		return
+	case "signing-presets.js":
+		// Only compiled-in public values. No credentials or task data.
+		presets, _ := json.Marshal(plan.SigningProfiles())
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		fmt.Fprintf(w, "export const profiles = %s;\n", presets)
+		return
 	case "favicon.svg":
 		kind = "image/svg+xml"
 	default:

@@ -1,5 +1,5 @@
 {
-  "format": "autotask/v2",
+  "format": "autotask/v3",
   "task": {
     "name": "版本更新订阅",
     "notes": "使用 JSON Pointer 映射列表。首次仅记住当前版本，之后有新版本时通知数量。",

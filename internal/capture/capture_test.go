@@ -97,30 +97,6 @@ func TestNoTemplateAfterJSONDecoding(t *testing.T) {
 	}
 }
 
-func TestBackupCaptureConversion(t *testing.T) {
-	headers := "\nX-Backup-Timestamp: sample-time\nx-backup-nonce: sample-nonce\nX-Backup-Signature: sample-sig\n\n"
-	for _, tc := range []struct{ url, expected string }{
-		{"https://example.invalid/mirror/api/backup", "https://example.invalid/mirror"},
-		{"http://example.invalid/api/backup", ""},
-		{"https://example.invalid/api/backup?q=x", ""},
-		{"https://example.invalid/other", ""},
-	} {
-		got, err := Parse("GET " + tc.url + " HTTP/1.1" + headers)
-		if err != nil || got.Drafts[0].BackupServer != tc.expected {
-			t.Error(tc, err)
-			continue
-		}
-		b, _ := json.Marshal(got)
-		if strings.Contains(string(b), "sample-") || len(got.Drafts[0].Request.Headers) != 0 {
-			t.Error("kept a replay header")
-		}
-	}
-	got, err := Parse("GET /api/backup HTTP/1.1\nHost: example.invalid\n")
-	if err != nil || got.Drafts[0].BackupServer != "" {
-		t.Fatal("offered on ordinary requests")
-	}
-}
-
 func TestBoundedCollections(t *testing.T) {
 	base := `{"request":{"url":"https://example.invalid/"}}`
 	for _, data := range []string{
@@ -167,6 +143,24 @@ func BenchmarkHARBatch(b *testing.B) {
 		got, err := Parse(src)
 		if err != nil || len(got.Drafts) != 100 || got.Ignored != 24900 {
 			b.Fatal("HAR batch", err)
+		}
+	}
+}
+
+func TestSigningCapture(t *testing.T) {
+	for _, input := range []string{
+		"GET /test HTTP/1.1\r\nHost: example.invalid\r\nX-Nonce: ignored1\r\nX-Timestamp: ignored2\r\nX-Webhook-Signature: ignored3\r\nAccept: text/plain\r\n\r\n",
+		`curl 'https://example.invalid' -H 'Authorization: HMAC ignored-MAC' -H 'X-API-Sign: ignored-sig' -H 'X-Request-Nonce: ignored-old' -H 'Accept: text/plain'`,
+		`fetch("https://example.invalid",{"headers":{"X-Request-Hmac":"ignored-hmac","Accept":"text/plain"}})`,
+	} {
+		parsed, err := Parse(input)
+		if err != nil || len(parsed.Drafts) != 1 {
+			t.Fatal(err)
+		}
+		src, _ := json.Marshal(parsed)
+		draft := parsed.Drafts[0]
+		if !strings.Contains(string(src), "HMAC") || strings.Contains(string(src), "ignored-") || len(draft.Request.Headers) != 1 || draft.Request.Headers[0].Name != "Accept" {
+			t.Error(string(src))
 		}
 	}
 }

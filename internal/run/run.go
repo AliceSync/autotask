@@ -3,6 +3,7 @@ package run
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -13,16 +14,23 @@ import (
 )
 
 type Runner struct {
-	AllowExec    bool
-	AllowPrivate bool
-	Downloads    string
-	Backups      string
-	Pool         *DownloadPool
-	Roots        *x509.CertPool // nil uses system roots
+	certificate     *tls.Certificate
+	AllowLocalProxy bool
+	DisableUTLS     bool
+	// AuthorizeLocal observes the first use of each local address class.
+	AuthorizeLocal func(loopbackProxy bool) bool
+	route          plan.Network
+	resolver       *lookupCache
+	AllowExec      bool
+	AllowPrivate   bool
+	Downloads      string
+	Archives       string
+	Pool           *DownloadPool
+	Roots          *x509.CertPool // nil uses system roots
 }
 
 func (r Runner) Capabilities() plan.Capabilities {
-	return plan.Capabilities{Exec: r.AllowExec, Private: r.AllowPrivate, UTLS: HasUTLS}
+	return plan.Capabilities{Exec: r.AllowExec, Private: r.AllowPrivate, UTLS: HasUTLS && !r.DisableUTLS, LocalProxy: r.AllowLocalProxy}
 }
 
 type Result struct {
@@ -61,7 +69,7 @@ func (r Runner) Do(ctx context.Context, a plan.Action) (out Result, err error) {
 		if !r.AllowExec {
 			return Result{}, errors.New("当前实例禁止本机执行")
 		}
-		return program(ctx, a.Type, *a.Program)
+		return r.program(ctx, a.Type, *a.Program, a.Network)
 	case "http":
 		if a.Request == nil {
 			return Result{}, errors.New("缺少请求配置")

@@ -1,0 +1,28 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "每日文件下载",
+    "notes": "每天 18:00 下载文件，按日期命名并限制大小。",
+    "enabled": false,
+    "trigger": {
+      "type": "daily",
+      "clock": "18:00",
+      "zone": "Asia/Shanghai"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/report.csv"
+      },
+      "output": {
+        "type": "file",
+        "saveAs": "report-{{date}}.csv",
+        "maxMB": 64
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

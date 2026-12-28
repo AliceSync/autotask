@@ -3,6 +3,7 @@ package run
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 
 	"autotask/internal/plan"
 )
+
+const userAgent = "AutoTask/2.2"
 
 func (r Runner) request(ctx context.Context, a plan.Action) (Result, error) {
 	var out Result
@@ -32,28 +35,67 @@ func (r Runner) request(ctx context.Context, a plan.Action) (Result, error) {
 		msg.Header.Add(h.Name, h.Value)
 	}
 	if msg.Header.Get("User-Agent") == "" {
-		msg.Header.Set("User-Agent", "AutoTask/1.2")
+		msg.Header.Set("User-Agent", userAgent)
 	}
 	if msg.Header.Get("Accept-Encoding") == "" {
 		msg.Header.Set("Accept-Encoding", "identity")
+	}
+	if a.Network != nil {
+		if err := a.Network.Validate(false); err != nil {
+			return out, err
+		}
+		r.route = *a.Network
+	}
+	if err := r.prepareRoute(ctx); err != nil {
+		return out, err
+	}
+	aux := r
+	if id := a.Identity; id != nil {
+		pair, e := tls.X509KeyPair([]byte(id.Cert), []byte(id.Key))
+		if e != nil {
+			return out, errors.New("无法载入客户端证书与私钥，请检查 PEM 格式及配对关系")
+		}
+		r.certificate = &pair
+		req.Preview = false
 	}
 	tr, err := r.transport(req.TLS)
 	if err != nil {
 		return out, err
 	}
-	if a.IsFile() {
-		tr = downloadTransport{base: tr, pool: r.Pool}
+	limit := func(base http.RoundTripper) http.RoundTripper {
+		if a.IsFile() {
+			return downloadTransport{base: base, pool: r.Pool}
+		}
+		return base
 	}
-	client := &http.Client{Transport: tr, CheckRedirect: redirects(req.Follow)}
+	if b := a.Auth; b != nil {
+		req.Preview = false
+		var helper http.RoundTripper
+		if b.Exchange != nil || b.Signing != nil && b.Signing.ClockPath != "" {
+			base, e := aux.transport(req.TLS)
+			if e != nil {
+				return out, e
+			}
+			if c, ok := base.(interface{ CloseIdleConnections() }); ok {
+				defer c.CloseIdleConnections()
+			}
+			helper = limit(base)
+		}
+		tr, err = authorize(ctx, *b, msg, req.Body, tr, helper)
+		if err != nil {
+			return out, err
+		}
+	}
+	// Wait for a connection before generating the timestamp and nonce.
+	client := &http.Client{Transport: limit(tr), CheckRedirect: redirects(req.Follow)}
 	defer client.CloseIdleConnections()
-	if err := authorize(ctx, client, msg, a); err != nil {
-		return out, err
-	}
 	switch a.Destination() {
-	case "file":
-		return r.fetchFile(ctx, client, msg, plan.Transfer{Request: req, Output: *a.Output, Signed: a.Signed()})
-	case "archive":
-		return r.archive(ctx, client, msg, a)
+	case "file", "archive":
+		req.CredentialRef = ""
+		if a.Auth != nil {
+			req.CredentialRef = a.Auth.SecretRef
+		}
+		return r.fetchFile(ctx, client, msg, plan.Transfer{Request: req, Output: *a.Output})
 	case "inbox":
 		return collect(client, msg, a)
 	case "response":

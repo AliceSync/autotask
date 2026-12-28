@@ -1,0 +1,36 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "OAuth 2.0 刷新令牌",
+    "notes": "用独立密钥保存客户端密钥和刷新令牌。适合刷新令牌可复用的服务。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/calendar",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      },
+      "auth": {
+        "type": "oauth2",
+        "secretRef": "{{secret.CLIENT_SECRET}}",
+        "exchange": {
+          "url": "https://accounts.example.invalid/token",
+          "clientId": "calendar-client",
+          "grant": "refresh_token",
+          "clientAuth": "body",
+          "refreshRef": "{{secret.REFRESH}}"
+        }
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -82,6 +83,24 @@ func collect(client *http.Client, msg *http.Request, a plan.Action) (Result, err
 	// Scope conditional requests to the actual expanded URL and headers,
 	// including authorization. Do not carry validators across redirects.
 	hash := sha256.New()
+	// A changing nonce must not break conditional GET. Scope the validators
+	// to the actual signing key and public rule, never the generated headers.
+	if auth := a.Auth; auth != nil {
+		hash = hmac.New(sha256.New, []byte(auth.Value))
+		json.NewEncoder(hash).Encode(auth)
+		if auth.AWS != nil {
+			json.NewEncoder(hash).Encode([]string{auth.AWS.Access, auth.AWS.Session})
+		}
+		if auth.Exchange != nil {
+			json.NewEncoder(hash).Encode(auth.Exchange.Refresh)
+		}
+	}
+	if id := a.Identity; id != nil {
+		json.NewEncoder(hash).Encode(id.Cert)
+	}
+	if a.Network != nil {
+		json.NewEncoder(hash).Encode(a.Network)
+	}
 	json.NewEncoder(hash).Encode([]any{msg.URL.String(), msg.Header})
 	source := hex.EncodeToString(hash.Sum(nil))
 	prev, _ := msg.Context().Value(validatorsKey{}).(Validators)

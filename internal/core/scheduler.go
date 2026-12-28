@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -22,12 +21,16 @@ type chain struct {
 	seen map[string]bool
 }
 type job struct {
+	attempt    int
+	retryAt    time.Time // set only between attempts, under Engine.mu
+	notice     noticePlan
 	id         string
 	task       plan.Task
 	vars       plan.Variables
 	secrets    map[string]string
 	ctx        context.Context
-	cancel     context.CancelFunc
+	stop       context.CancelCauseFunc
+	runner     executor
 	flow       *chain
 	depth      int
 	stream     *stream
@@ -35,6 +38,9 @@ type job struct {
 	previous   string // copied on submission with the rest of the definition
 	superseded bool   // written and read only under Engine.mu
 }
+
+func (j *job) cancel() { j.stop(context.Canceled) }
+
 type Dispatch struct {
 	Matched int      `json:"matched"`
 	Queued  int      `json:"queued"`
@@ -45,9 +51,17 @@ type Dispatch struct {
 // batch builds an atomic set of new run records. Workers see a job only
 // after the enclosing state transaction (including its cursor) succeeds.
 type batch struct {
-	jobs []*job
-	e    *Engine
-	s    *state
+	manualID string // optional server-generated ID from the reviewed preview
+	jobs     []*job
+	e        *Engine
+	s        *state
+}
+
+// Bound all admitted jobs together. Rejoining the queue for backoff is
+// free: otherwise 64 simultaneous failures can block every idle worker.
+// Callers hold mu. Lowering a limit lets the excess drain without eviction.
+func (e *Engine) full(staged int) bool {
+	return len(e.active)+staged >= queueLimit+e.limits.Workers
 }
 
 func (b *batch) add(t plan.Task, source string, event plan.Event, values map[string]string, f *chain, parent string, depth int) (*job, error) {
@@ -64,7 +78,7 @@ func (b *batch) add(t plan.Task, source string, event plan.Event, values map[str
 	if e.active[t.ID] != nil || f.seen[t.ID] {
 		return nil, ErrBusy
 	}
-	if len(e.queue)+len(b.jobs) >= queueLimit || depth > 8 || len(f.seen) >= 64 {
+	if e.full(len(b.jobs)) || depth > 8 || len(f.seen) >= 64 {
 		return nil, ErrFull
 	}
 	if err := e.ready(t); err != nil {
@@ -72,6 +86,13 @@ func (b *batch) add(t plan.Task, source string, event plan.Event, values map[str
 	}
 	if err := t.CheckOverrides(values); err != nil {
 		return nil, err
+	}
+	if t.Action.UsesNetwork() {
+		route, err := b.s.Settings.route(t.Action).Bind(e.secretValue)
+		if err != nil {
+			return nil, err
+		}
+		t.Action.Network = &route
 	}
 	keys := map[string]string{}
 	for _, key := range t.SecretNames() {
@@ -81,7 +102,10 @@ func (b *batch) add(t plan.Task, source string, event plan.Event, values map[str
 		}
 		keys[key] = value
 	}
-	id := rand.Text()
+	id := b.manualID
+	if id == "" || source != "manual" {
+		id = rand.Text()
+	}
 	if f.root == "" {
 		f.root = id
 	}
@@ -98,7 +122,7 @@ func (b *batch) add(t plan.Task, source string, event plan.Event, values map[str
 			return nil, err
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, stop := context.WithCancelCause(context.Background())
 	if cur != nil {
 		ctx = run.WithValidators(ctx, cur.Validators)
 	}
@@ -107,7 +131,7 @@ func (b *batch) add(t plan.Task, source string, event plan.Event, values map[str
 		progress = &run.Progress{}
 		ctx = run.WithProgress(ctx, progress)
 	}
-	j := &job{stream: cur, progress: progress, previous: b.s.LastSent[t.ID], task: t, id: id, vars: vars, secrets: keys, flow: f, depth: depth, ctx: ctx, cancel: cancel}
+	j := &job{notice: e.prepareNotices(t.Spec), stream: cur, progress: progress, previous: b.s.LastSent[t.ID], task: t, id: id, vars: vars, secrets: keys, flow: f, depth: depth, ctx: ctx, stop: stop, runner: e.scope.bind(e.runner, ctx, stop)}
 	rec := Record{ID: id, TaskID: t.ID, Name: t.Name, Type: t.Action.DisplayType(), Revision: t.Revision, Status: "queued", Source: source, EventName: event.Name, Queued: now, RootID: f.root, ParentID: parent}
 	b.s.Runs = append([]Record{rec}, b.s.Runs...)
 	b.jobs = append(b.jobs, j)
@@ -156,6 +180,16 @@ func (b *batch) send(event plan.Event, f *chain, parent string, depth int) Dispa
 }
 
 func (e *Engine) Run(id string, revision int, values map[string]string) (string, error) {
+	return e.run(id, revision, values, nil)
+}
+
+// RunReviewed rejects a stale approval before reading any credential or
+// creating a run. API clients can also submit directly through Run.
+func (e *Engine) RunReviewed(id string, revision int, values map[string]string, review string) (string, error) {
+	return e.run(id, revision, values, &review)
+}
+
+func (e *Engine) run(id string, revision int, values map[string]string, review *string) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	i := index(e.state, id)
@@ -166,14 +200,33 @@ func (e *Engine) Run(id string, revision int, values map[string]string) (string,
 	if revision != t.Revision {
 		return "", ErrConflict
 	}
+	var receipt *manualReview
+	if review != nil {
+		receipt = e.lookupReview(*review)
+		if receipt == nil {
+			return "", ErrReviewExpired
+		}
+		if receipt.digest != e.reviewKey(id, revision, values, e.subscribersLocked(id, t.Spec)) {
+			return "", ErrReviewChanged
+		}
+		if receipt.submitted {
+			return receipt.runID, nil
+		}
+	}
 	s := e.state.clone()
 	b := batch{s: &s, e: e}
+	if receipt != nil {
+		b.manualID = receipt.runID
+	}
 	j, err := b.add(t, "manual", plan.Event{}, values, &chain{seen: map[string]bool{}}, "", 0)
 	if err != nil {
 		return "", err
 	}
 	if err = b.submit(); err != nil {
 		return "", err
+	}
+	if receipt != nil {
+		receipt.submitted = true
 	}
 	return j.id, nil
 }
@@ -238,9 +291,17 @@ func (e *Engine) tick(now time.Time) {
 		if err := e.db.save(e.state); err != nil {
 			return
 		}
-		e.fault = false
+		e.recovered()
 	}
-	if e.state.Paused || len(e.queue) >= queueLimit {
+	// Previously admitted jobs continue while the scheduler is paused.
+	// One shared tick wakes workers without a sleeping goroutine per retry.
+	for _, j := range e.queue {
+		if !j.retryAt.IsZero() && (!j.retryAt.After(now) || j.ctx.Err() != nil) {
+			e.cond.Broadcast()
+			break
+		}
+	}
+	if e.state.Paused || e.full(0) {
 		return
 	}
 	var due []int
@@ -256,7 +317,7 @@ func (e *Engine) tick(now time.Time) {
 	s := e.state.clone()
 	b := batch{s: &s, e: e}
 	for _, i := range due {
-		if len(e.queue)+len(b.jobs) >= queueLimit {
+		if e.full(len(b.jobs)) {
 			break
 		}
 		task := s.Tasks[i]
@@ -296,12 +357,41 @@ func (e *Engine) worker() {
 			e.cond.Wait()
 			j = e.nextJob()
 		}
-		e.mu.Unlock()
-		v, status, err := e.execute(j)
-		e.mu.Lock()
+		j.attempt++
+		j.retryAt = time.Time{}
+		var v run.Result
+		status := "failed"
+		var info RetryAttempt
+		err := e.progressLocked(j, "running", "", nil)
+		if err == nil {
+			e.mu.Unlock()
+			info.Started = time.Now()
+			v, status, err = executeAttempt(j)
+			info.DurationMS = time.Since(info.Started).Milliseconds()
+			e.mu.Lock()
+		}
 		e.running--
 		if j.isDownload() {
 			e.downloading--
+		}
+		if status == "retrying" && j.ctx.Err() == nil {
+			// Keep the immutable job and its active reservation, but release
+			// both execution slots. Publish only after recording the failure.
+			info.Wait = min(3600, j.task.Policy.Backoff<<(j.attempt-1))
+			info.Timeout = errors.Is(err, context.DeadlineExceeded)
+			info.HTTPStatus = v.HTTPStatus
+			if v.ExitCode != nil {
+				info.ExitCode = *v.ExitCode
+			}
+			if problem := e.progressLocked(j, status, explain(err), &info); problem == nil {
+				j.retryAt = time.Now().Add(time.Duration(info.Wait) * time.Second)
+				e.queue = append(e.queue, j)
+				e.cond.Broadcast()
+				e.mu.Unlock()
+				continue
+			} else {
+				status, err = "failed", problem
+			}
 		}
 		e.complete(j, v, status, err)
 		e.cond.Broadcast()
@@ -317,9 +407,7 @@ func record(s state, id string) *Record {
 	}
 	panic("active job missing from state")
 }
-func (e *Engine) progress(j *job, status string, attempt int, problem string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+func (e *Engine) progressLocked(j *job, status, problem string, retry *RetryAttempt) error {
 	if j.ctx.Err() != nil {
 		return j.ctx.Err()
 	}
@@ -333,11 +421,19 @@ func (e *Engine) progress(j *job, status string, attempt int, problem string) er
 		rec.Started = &now
 	}
 	rec.Status = status
-	rec.Attempts = attempt
+	rec.Attempts = j.attempt
 	rec.Error = problem
+	if retry != nil {
+		log := make(RetryLog, 0, j.attempt)
+		if rec.RetryLog != nil {
+			log = append(log, (*rec.RetryLog)...)
+		}
+		log = append(log, *retry)
+		rec.RetryLog = &log
+	}
 	return e.persist(s, true)
 }
-func (e *Engine) execute(j *job) (out run.Result, status string, err error) {
+func executeAttempt(j *job) (out run.Result, status string, err error) {
 	defer func() {
 		if recover() != nil {
 			out = run.Result{}
@@ -350,43 +446,24 @@ func (e *Engine) execute(j *job) (out run.Result, status string, err error) {
 	if err != nil {
 		return out, "failed", err
 	}
-	for attempt := 1; attempt <= p.Retries+1; attempt++ {
-		if err = e.progress(j, "running", attempt, ""); err != nil {
-			return out, "failed", err
-		}
-		ctx, cancel := context.WithTimeout(j.ctx, time.Duration(p.Timeout)*time.Second)
-		out, err = func() (run.Result, error) {
-			defer cancel()
-			v, problem := e.runner.Do(ctx, action)
-			if ctx.Err() != nil {
-				return v, ctx.Err()
-			}
-			return v, problem
-		}()
-		if j.ctx.Err() != nil {
-			return out, "cancelled", j.ctx.Err()
-		}
-		if err == nil {
-			return out, "success", nil
-		}
-		status = "failed"
-		if errors.Is(err, context.DeadlineExceeded) {
-			status = "timeout"
-		}
-		if attempt > p.Retries {
-			break
-		}
-		if problem := e.progress(j, "retrying", attempt, explain(err)); problem != nil {
-			return out, "failed", problem
-		}
-		interval := min(3600, p.Backoff<<(attempt-1))
-		select {
-		case <-j.ctx.Done():
-			return out, "cancelled", j.ctx.Err()
-		case <-time.After(time.Duration(interval) * time.Second):
-		}
+	ctx, cancel := context.WithTimeout(j.ctx, time.Duration(p.Timeout)*time.Second)
+	defer cancel()
+	out, err = j.runner.Do(ctx, action)
+	if ctx.Err() != nil {
+		err = ctx.Err()
 	}
-	return out, status, err
+	switch {
+	case j.ctx.Err() != nil:
+		return out, "cancelled", context.Cause(j.ctx)
+	case err == nil:
+		return out, "success", nil
+	case j.attempt <= p.Retries:
+		return out, "retrying", err
+	case errors.Is(err, context.DeadlineExceeded):
+		return out, "timeout", err
+	default:
+		return out, "failed", err
+	}
 }
 func explain(err error) string {
 	switch {
@@ -428,12 +505,12 @@ func (b *batch) dispatchResult(j *job, ev plan.Event, compare bool) string {
 func (e *Engine) complete(j *job, v run.Result, status string, err error) {
 	if j.ctx.Err() != nil {
 		status = "cancelled"
-		err = context.Canceled
+		err = context.Cause(j.ctx)
 	}
 	j.cancel()
 	delete(e.active, j.task.ID)
 	if r := j.task.Action.Output; r != nil && r.Resume {
-		if run.HasCheckpoint(filepath.Join(e.db.path, "downloads"), j.task.ID) {
+		if run.HasTaskCheckpoint(e.db.path, j.task.ID) {
 			e.checkpoints[j.task.ID] = true
 			if status != "success" {
 				v.Summary = "保留续传缓存，下次运行将复核可用分片"
@@ -508,12 +585,14 @@ func (e *Engine) complete(j *job, v run.Result, status string, err error) {
 		}
 	}
 	s.trim()
+	ready := e.stageNotices(j.notice, record(s, j.id))
 	if saveErr := e.execution(s); saveErr != nil {
 		b.discard()
 		e.fault = true
 		fallback := e.state.clone()
 		end := record(fallback, j.id)
 		*end = *record(s, j.id)
+		end.Notifications = nil
 		end.Result.Summary = v.Summary
 		if j.task.Action.IsInbox() && status == "success" {
 			end.Status = "failed"
@@ -529,6 +608,9 @@ func (e *Engine) complete(j *job, v run.Result, status string, err error) {
 		return
 	}
 	e.state = s
-	e.fault = false
+	e.recovered()
+	for _, item := range ready {
+		e.deliveries <- item
+	}
 	b.publish()
 }

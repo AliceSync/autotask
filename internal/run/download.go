@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"strings"
@@ -20,7 +22,7 @@ var (
 	errWriteFile = errors.New("下载中断或文件写入失败")
 )
 
-// receiveStream is shared by one-shot downloads and encrypted snapshots.
+// receiveStream is shared by one-shot downloads and version archives.
 // Untrusted lengths never cause a proportional allocation.
 func receiveStream(ctx context.Context, resp *http.Response, f *os.File, limit int64) (int64, string, error) {
 	if resp.ContentLength > limit {
@@ -44,9 +46,27 @@ func receiveStream(ctx context.Context, resp *http.Response, f *os.File, limit i
 	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func matchesMedia(h http.Header, expected string) bool {
+	if expected == "" {
+		return true
+	}
+	mt, _, err := mime.ParseMediaType(h.Get("Content-Type"))
+	return len(h.Values("Content-Type")) == 1 && err == nil && strings.EqualFold(mt, expected)
+}
+
+var errMedia = errors.New("响应的 Content-Type 与配置不符，未保存")
+
 func (r Runner) fetchFile(ctx context.Context, client *http.Client, msg *http.Request, req plan.Transfer) (Result, error) {
 	var out Result
-	if err := plan.CheckFilename(req.SaveAs); err != nil {
+	archive := req.Type == "archive"
+	if archive {
+		if !archiveID.MatchString(req.TaskID) || !archiveID.MatchString(req.RunID) || req.Keep < 0 || req.Keep == 1 || req.Keep > 1000 || plan.CheckArchiveName(req.SaveAs) != nil {
+			return out, errArchive
+		}
+		if req.SaveAs == "" {
+			req.SaveAs = payloadName
+		}
+	} else if err := plan.CheckFilename(req.SaveAs); err != nil {
 		return out, err
 	}
 	if err := req.ValidateParts(); err != nil {
@@ -56,16 +76,26 @@ func (r Runner) fetchFile(ctx context.Context, client *http.Client, msg *http.Re
 		return out, errors.New("下载大小上限无效")
 	}
 	limit := int64(req.MaxMB) << 20
-	root, err := os.OpenRoot(r.Downloads)
+	var root *os.Root
+	var err error
+	if archive {
+		root, err = archiveFolder(r.Archives, req.TaskID)
+		if err != nil {
+			return out, err
+		}
+	} else {
+		root, err = os.OpenRoot(r.Downloads)
+	}
 	if err != nil {
 		return out, errors.New("无法打开下载目录")
 	}
 	defer root.Close()
-	if !req.Replace {
+	if !archive && !req.Replace {
 		if _, e := root.Lstat(req.SaveAs); !errors.Is(e, os.ErrNotExist) {
 			return out, errors.New("同名文件已存在或不可用，未覆盖")
 		}
 	}
+	target := req.URL
 	var size int64
 	var sum string
 	var stream *http.Response
@@ -80,6 +110,9 @@ func (r Runner) fetchFile(ctx context.Context, client *http.Client, msg *http.Re
 	}
 	if stream != nil {
 		defer stream.Body.Close()
+	}
+	if req.RangePolicy == "strict" && parts == nil {
+		return out, errors.New("严格分片模式未满足服务端、文件大小或版本校验条件，未接收整文件")
 	}
 	if parts != nil {
 		partial, e := plan.MatchStatus(req.Expect, 206)
@@ -97,6 +130,7 @@ func (r Runner) fetchFile(ctx context.Context, client *http.Client, msg *http.Re
 	if parts != nil {
 		out.HTTPStatus = http.StatusPartialContent
 		out.Protocol = parts.protocol
+		target = parts.msg.URL.String()
 		size = parts.total
 		sum, err = parts.write(ctx, client, req, work)
 	} else {
@@ -119,23 +153,27 @@ func (r Runner) fetchFile(ctx context.Context, client *http.Client, msg *http.Re
 		if msg.Header.Get("Range") == "" && (stream.StatusCode == 206 || stream.Header.Get("Content-Range") != "") {
 			return out, errors.New("收到意外的部分内容，未作为完整文件保存")
 		}
-		if req.Signed {
-			if err := validateCiphertext(stream); err != nil {
-				return out, err
-			}
+		if !matchesMedia(stream.Header, req.MediaType) {
+			return out, errMedia
 		}
-		if req.Connections > 1 && !identityResponse(stream) {
+		target = stream.Request.URL.String()
+		if (archive || req.Connections > 1) && !identityResponse(stream) {
 			return out, errors.New("整文件回退收到非原始编码，已停止")
 		}
-		info(ctx).start("single", stream.ContentLength, 1, fallback)
+		mode := "single"
+		if archive {
+			mode = "archive"
+		}
+		info(ctx).start(mode, stream.ContentLength, 1, fallback)
 		size, sum, err = receiveStream(ctx, stream, file, limit)
 		stream.Body.Close()
 	}
 	if err != nil {
 		return out, err
 	}
-	if req.Signed && size <= 28 {
-		return out, errCipherLength
+	if size < req.MinBytes {
+		work.keep = false
+		return out, errors.New("文件小于最小字节数要求，未发布")
 	}
 	if req.SHA256 != "" && !strings.EqualFold(sum, req.SHA256) {
 		work.keep = false
@@ -149,6 +187,18 @@ func (r Runner) fetchFile(ctx context.Context, client *http.Client, msg *http.Re
 	}
 	if ctx.Err() != nil {
 		return out, ctx.Err()
+	}
+	if archive {
+		// req.URL never includes generated credentials. Signed request
+		// transports restore the original message on every response.
+		source, _ := json.Marshal([]string{req.Method, req.URL, target, req.ArchiveScope, req.SaveAs})
+		rec := receipt{Format: httpArchive, Filename: req.SaveAs, Task: req.TaskID, Run: req.RunID, SecretRef: req.CredentialRef, ServerID: fmt.Sprintf("%x", sha256.Sum256(source))}
+		out.Size, out.SHA256 = size, sum
+		out, err = publishArchive(ctx, root, work, rec, req.Keep, out)
+		if err == nil && req.Resume && parts == nil {
+			_ = dropCheckpoint(root, req.TaskID)
+		}
+		return out, err
 	}
 	if req.Replace {
 		err = root.Rename(name, req.SaveAs)
@@ -174,8 +224,5 @@ func (r Runner) fetchFile(ctx context.Context, client *http.Client, msg *http.Re
 	out.Size = size
 	out.File = req.SaveAs
 	out.Summary = fmt.Sprintf("已保存 %s · %d 字节", req.SaveAs, size)
-	if req.Signed {
-		out.Summary += " · 原始密文，未解密"
-	}
 	return out, nil
 }

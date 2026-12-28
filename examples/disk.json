@@ -1,0 +1,25 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "查看磁盘空间",
+    "notes": "通过独立参数调用本机 df，保存输出。可在运行权限里开启本机执行。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "command",
+      "program": {
+        "path": "/usr/bin/df",
+        "args": [
+          "-h",
+          "/"
+        ],
+        "logOutput": true
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

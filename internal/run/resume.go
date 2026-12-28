@@ -27,6 +27,41 @@ var errCheckpoint = errors.New("续传缓存不可用，请检查下载目录权
 func cacheNames(id string) (string, string) {
 	return ".resume-" + id + ".data", ".resume-" + id + ".index"
 }
+
+// Check both destinations even if the task was edited since a failure.
+// Never create an archive directory just to look for a partial file.
+func HasTaskCheckpoint(base, id string) bool {
+	if !archiveID.MatchString(id) {
+		return false
+	}
+	if HasCheckpoint(filepath.Join(base, "downloads"), id) {
+		return true
+	}
+	folder := filepath.Join(base, "archives")
+	for _, name := range []string{folder, filepath.Join(folder, id)} {
+		st, e := os.Lstat(name)
+		if e != nil || !private(st, true) {
+			return false
+		}
+	}
+	return HasCheckpoint(filepath.Join(folder, id), id)
+}
+func ClearTaskCheckpoint(base, id string) error {
+	if err := ClearCheckpoint(filepath.Join(base, "downloads"), id); err != nil {
+		return err
+	}
+	folder := filepath.Join(base, "archives")
+	for _, name := range []string{folder, filepath.Join(folder, id)} {
+		st, e := os.Lstat(name)
+		if errors.Is(e, os.ErrNotExist) {
+			return nil
+		}
+		if e != nil || !private(st, true) {
+			return errCheckpoint
+		}
+	}
+	return ClearCheckpoint(filepath.Join(folder, id), id)
+}
 func HasCheckpoint(downloads, id string) bool {
 	if !archiveID.MatchString(id) {
 		return false

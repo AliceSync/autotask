@@ -12,8 +12,11 @@ func (r Transfer) ValidateParts() error {
 	if r.Resume && (r.Connections < 2 || !hashRE.MatchString(r.SHA256)) {
 		return errors.New("断点续传需要启用分片，并提供 64 位预期 SHA-256")
 	}
+	if r.RangePolicy != "" && r.RangePolicy != "auto" && r.RangePolicy != "range" && r.RangePolicy != "strict" {
+		return errors.New("请选择有效的分片校验策略")
+	}
 	if r.Connections < 2 {
-		if r.ChunkMB != 0 || r.PartRetries != 0 {
+		if r.ChunkMB != 0 || r.PartRetries != 0 || r.RangePolicy != "" {
 			return errors.New("使用单连接下载时请移除分片设置")
 		}
 		return nil
@@ -32,8 +35,8 @@ func (r Transfer) ValidateParts() error {
 
 func (s Spec) checkHandoff() error {
 	p, a := s.Policy, s.Action
-	if p.OnlyOnChange && p.SuccessData != "json" && p.SuccessData != "http_status" && !(a.IsFile() && !a.Signed() && p.SuccessData == "sha256") {
-		return errors.New("仅变化时发送适用于 JSON 字段、HTTP 状态码和普通下载的 SHA-256")
+	if p.OnlyOnChange && p.SuccessData != "json" && p.SuccessData != "http_status" && !(a.IsFile() && p.SuccessData == "sha256") {
+		return errors.New("仅变化时发送适用于 JSON 字段、HTTP 状态码和文件输出的 SHA-256")
 	}
 	if p.SuccessData != "" && p.SuccessEvent == "" {
 		return errors.New("传递运行结果需要先指定成功事件")

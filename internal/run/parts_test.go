@@ -123,7 +123,7 @@ func TestSplitTransfer(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := got.Transfer
-			if got.HTTPStatus != 206 || p == nil || p.Mode != "parts" || p.Parts != 5 || p.Completed != 5 || p.Peak != 2 || p.Active != 0 || p.Retries != 1 || p.Received != int64(len(data)) || p.Total != p.Received || peak.Load() != 2 || pool.Used() != 0 || first.Load() != 2 || others.Load() != 4 {
+			if got.HTTPStatus != 206 || p == nil || p.Mode != "parts" || p.Parts != 5 || p.Requests != 8 || p.Completed != 5 || p.Peak != 2 || p.Active != 0 || p.Retries != 1 || p.Received != int64(len(data)) || p.Total != p.Received || peak.Load() != 2 || pool.Used() != 0 || first.Load() != 2 || others.Load() != 4 {
 				t.Fatalf("progress=%+v peak=%d used=%d first=%d others=%d", p, peak.Load(), pool.Used(), first.Load(), others.Load())
 			}
 			if got.Size != int64(len(data)) || got.SHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) {
@@ -318,4 +318,36 @@ func TestSplitCancelAndPoolResize(t *testing.T) {
 	if len(files) != 0 || pool.Used() != 0 || len(pool.queue) != 0 || progress.Snapshot().Active != 0 {
 		t.Fatal("leaked resources")
 	}
+}
+
+func TestAttemptRequestRate(t *testing.T) {
+	p := &Progress{}
+	p.connections(1)
+	p.connections(1)
+	p.connections(-1)
+	if live := p.Snapshot(); live == nil || live.Mode != "request" || live.Requests != 2 || live.Active != 1 || live.Peak != 2 {
+		t.Fatalf("live snapshot: %+v", live)
+	}
+	p.start("parts", 4<<20, 4, "")
+	p.connections(-1)
+	p.first = p.last.Add(-2 * time.Second)
+	before := p.Snapshot()
+	if before.RequestsPerSecond != 1 || before.Active != 0 || before.Mode != "parts" {
+		t.Fatalf("final rate: %+v", before)
+	}
+	p.first = p.last.Add(-990 * time.Millisecond)
+	if p.Snapshot().RequestsPerSecond != 0 {
+		t.Fatal("sub-second sample should not report a rate")
+	}
+	p.Reset()
+	if p.Snapshot() != nil || !p.first.IsZero() || !p.last.IsZero() || before.Requests != 2 {
+		t.Fatal("attempt reset leaked progress or changed a previous snapshot")
+	}
+	p.start("probe", 0, 0, "")
+	p.connections(1)
+	p.first = time.Now().Add(-time.Second)
+	if current := p.Snapshot(); current.Requests != 1 || current.RequestsPerSecond <= 0 || current.RequestsPerSecond > 1 {
+		t.Fatalf("running rate: %+v", current)
+	}
+	p.connections(-1)
 }

@@ -24,7 +24,7 @@ func submit(t *testing.T, e *Engine, s plan.Spec) string {
 }
 func TestLiveLimitsSkipBusyCategory(t *testing.T) {
 	dir := dir(t)
-	e, err := newEngine(dir, 3, fake(func(ctx context.Context, a plan.Action) (run.Result, error) {
+	e, err := startEngine(dir, Limits{Workers: 3}, fake(func(ctx context.Context, a plan.Action) (run.Result, error) {
 		if a.Type == "event" {
 			return run.Result{}, nil
 		}
@@ -68,7 +68,7 @@ func TestLiveLimitsSkipBusyCategory(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := e.Snapshot()
-	if s.Downloading != 2 || s.Running != 2 || s.Workers != 1 || s.Limits != policy {
+	if s.Downloading != 2 || s.Running != 2 || s.Limits != policy {
 		t.Fatal(s.Limits, s.Downloading, s.Running)
 	}
 	event := submit(t, e, emit("waiting"))
@@ -85,7 +85,7 @@ func TestLiveLimitsSkipBusyCategory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	again, err := OpenWithLimits(dir, Limits{Connections: 1}, false, false)
+	again, err := Open(dir, Options{Limits: Limits{Connections: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestLiveLimitsSkipBusyCategory(t *testing.T) {
 	if err = again.Close(); err != nil {
 		t.Fatal(err)
 	}
-	again, err = OpenWithLimits(dir, Limits{}, false, false)
+	again, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

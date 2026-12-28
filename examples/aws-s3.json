@@ -1,0 +1,40 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "S3 兼容对象下载",
+    "notes": "使用 AWS Signature V4 签署每个分片请求。需要静态或临时访问凭据。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://bucket.example.invalid/exports/data.csv",
+        "expect": "200"
+      },
+      "auth": {
+        "type": "aws4",
+        "secretRef": "{{secret.SECRET_ACCESS}}",
+        "aws": {
+          "region": "us-east-1",
+          "service": "s3",
+          "accessRef": "{{secret.ACCESS_ID}}"
+        }
+      },
+      "output": {
+        "type": "file",
+        "saveAs": "report-{{date}}.csv",
+        "connections": 4,
+        "chunkMB": 8,
+        "partRetries": 2,
+        "rangePolicy": "auto",
+        "maxMB": 512
+      }
+    },
+    "policy": {
+      "timeout": 900
+    }
+  }
+}

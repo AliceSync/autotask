@@ -4,6 +4,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +37,11 @@ type Schedule struct {
 	minute, hour, day, month, weekday field
 }
 
+// time.Parse also accepts single-digit hours, comma fractions and offsets
+// such as +24:00 and +00:60. Guard the wire shape before persisting a time:
+// such offsets can silently change the instant or fail JSON marshaling.
+var onceLayout = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
+
 func (t Trigger) Parse() (Schedule, error) {
 	s := Schedule{kind: t.Type, zone: time.Local}
 	if len(t.Zone) > 128 || len(t.Cron) > 256 || len(t.Clock) > 16 || len(t.Event) > 256 || len(t.At) > 48 || len(t.Days) > 7 {
@@ -59,7 +65,7 @@ func (t Trigger) Parse() (Schedule, error) {
 		return s, nil
 	case "once":
 		v, err := time.Parse(time.RFC3339, t.At)
-		if err != nil || v.Year() < 1970 || v.Year() > 9998 {
+		if err != nil || !onceLayout.MatchString(t.At) || v.Year() < 1970 || v.Year() > 9998 {
 			return s, errors.New("一次性时间需要带时区，格式为 RFC 3339")
 		}
 		s.at = v

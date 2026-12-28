@@ -1,5 +1,5 @@
 {
-  "format": "autotask/v2",
+  "format": "autotask/v3",
   "task": {
     "name": "大文件分片下载",
     "notes": "替换为授权的文件地址。开启断点续传之前，先填入独立取得的 SHA-256。",

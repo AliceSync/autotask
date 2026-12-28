@@ -48,13 +48,14 @@ type testSource struct {
 }
 
 func (b testSource) action() plan.Action {
-	return plan.Action{Type: "http", Request: &plan.Request{Method: "GET", TLS: "standard", Expect: "200", URL: b.Server + "/api/backup", TaskID: b.TaskID, RunID: b.RunID}, Auth: &plan.Auth{Type: "bitwarden-go", SecretRef: b.SecretRef, Value: b.SigningKey}, Output: &plan.Output{Type: "archive", MaxMB: b.MaxMB, Keep: b.Keep}}
+	preset := plan.Signing{Algorithm: "sha256", Encoding: "hex", KeyEncoding: "text", Message: "{{timestamp}}.{{nonce}}", TimestampFormat: "unix", NonceFormat: "hex", SignatureHeader: "X-Backup-Signature", TimestampHeader: "X-Backup-Timestamp", NonceHeader: "X-Backup-Nonce", ClockPath: "time", ClockPointer: "/timestamp", ClockUnit: "s"}
+	return plan.Action{Type: "http", Request: &plan.Request{Method: "GET", TLS: "standard", Expect: "200", URL: b.Server + "/api/backup", TaskID: b.TaskID, RunID: b.RunID}, Auth: &plan.Auth{Type: "hmac", Signing: &preset, SecretRef: b.SecretRef, Value: b.SigningKey}, Output: &plan.Output{Type: "archive", SaveAs: "backup.bwenc", MinBytes: 29, MediaType: "application/octet-stream", MaxMB: b.MaxMB, Keep: b.Keep}}
 }
 func testArchive(t *testing.T, srv *httptest.Server) (Runner, testSource) {
 	t.Helper()
 	ca := x509.NewCertPool()
 	ca.AddCert(srv.Certificate())
-	r := Runner{AllowPrivate: true, Roots: ca, Backups: filepath.Join(t.TempDir(), "backups"), Pool: NewDownloadPool(1)}
+	r := Runner{AllowPrivate: true, Roots: ca, Archives: filepath.Join(t.TempDir(), "archives"), Pool: NewDownloadPool(1)}
 	b := testSource{TaskID: rand.Text(), RunID: rand.Text(), Server: srv.URL, SecretRef: "{{secret.TEST}}", SigningKey: rand.Text(), MaxMB: 1}
 	return r, b
 }
@@ -125,14 +126,14 @@ func TestBitwardenGoContract(t *testing.T) {
 			v.Transfer.Mode != "archive" || v.Transfer.Active != 0 || v.Transfer.Peak != 1 || r.Pool.Used() != 0 {
 			t.Fatal("backup result", v)
 		}
-		path := filepath.Join(filepath.Dir(r.Backups), v.File)
+		path := filepath.Join(filepath.Dir(r.Archives), v.File)
 		dir := filepath.Dir(path)
 		paths = append(paths, path)
 		raw, e := os.ReadFile(path)
 		if e != nil || !bytes.Equal(raw, ciphertext) {
 			t.Fatal("ciphertext changed")
 		}
-		for _, p := range []string{r.Backups, filepath.Join(r.Backups, b.TaskID), dir, path, filepath.Join(dir, sumsName), filepath.Join(dir, receiptName)} {
+		for _, p := range []string{r.Archives, filepath.Join(r.Archives, b.TaskID), dir, path, filepath.Join(dir, sumsName), filepath.Join(dir, receiptName)} {
 			info, e := os.Lstat(p)
 			if e != nil || info.Mode().Perm()&0077 != 0 {
 				t.Fatal("not private", p)
@@ -216,7 +217,7 @@ func TestBackupFailClosed(t *testing.T) {
 				r.Roots = x509.NewCertPool()
 			}
 			if mode == "link" {
-				if e := os.Symlink(t.TempDir(), r.Backups); e != nil {
+				if e := os.Symlink(t.TempDir(), r.Archives); e != nil {
 					t.Fatal(e)
 				}
 			}
@@ -227,7 +228,7 @@ func TestBackupFailClosed(t *testing.T) {
 			if (strings.HasPrefix(mode, "time-") || mode == "private" || mode == "untrusted" || mode == "link") && backups.Load() != 0 {
 				t.Fatal("unexpected backup request")
 			}
-			entries, _ := os.ReadDir(filepath.Join(r.Backups, b.TaskID))
+			entries, _ := os.ReadDir(filepath.Join(r.Archives, b.TaskID))
 			if len(entries) != 0 {
 				t.Fatal("retained incomplete data")
 			}
@@ -258,7 +259,7 @@ func TestRotationScope(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		archives = append(archives, filepath.Join(filepath.Dir(r.Backups), v.File))
+		archives = append(archives, filepath.Join(filepath.Dir(r.Archives), v.File))
 	}
 	save()
 	if e := os.WriteFile(filepath.Join(filepath.Dir(archives[0]), "unrelated"), []byte("retain"), 0600); e != nil {
@@ -273,7 +274,7 @@ func TestRotationScope(t *testing.T) {
 	b.SecretRef = "{{secret.TEST}}"
 	save()
 	save()
-	folder := filepath.Join(r.Backups, b.TaskID)
+	folder := filepath.Join(r.Archives, b.TaskID)
 	marker := filepath.Join(folder, "20190101T000000.000000000Z-"+rand.Text())
 	if e := os.Symlink(filepath.Dir(archives[3]), marker); e != nil {
 		t.Fatal(e)
@@ -325,7 +326,7 @@ func TestAuthAndDestinationComposition(t *testing.T) {
 	}))
 	defer srv.Close()
 	r, b := testArchive(t, srv)
-	r.Downloads = filepath.Join(filepath.Dir(r.Backups), "downloads")
+	r.Downloads = filepath.Join(filepath.Dir(r.Archives), "downloads")
 	if err := os.Mkdir(r.Downloads, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -339,6 +340,8 @@ func TestAuthAndDestinationComposition(t *testing.T) {
 	a := b.action()
 	a.Request.URL = srv.URL + "/report"
 	a.Auth.Type = "bearer"
+	a.Auth.Signing = nil
+	a.Output.SaveAs, a.Output.MinBytes, a.Output.MediaType = "", 0, ""
 	a.Output.Keep = 2
 	var files []string
 	for range 3 {
@@ -347,10 +350,10 @@ func TestAuthAndDestinationComposition(t *testing.T) {
 		if err != nil || v.Size != int64(len(payload)) || !strings.HasSuffix(v.File, "/"+payloadName) {
 			t.Fatal(v, err)
 		}
-		if err := VerifyStored(context.Background(), filepath.Dir(r.Backups), "download", b.TaskID, a.Request.RunID, v); err != nil {
+		if err := VerifyStored(context.Background(), filepath.Dir(r.Archives), "download", b.TaskID, a.Request.RunID, v); err != nil {
 			t.Fatal(err)
 		}
-		f := filepath.Join(filepath.Dir(r.Backups), v.File)
+		f := filepath.Join(filepath.Dir(r.Archives), v.File)
 		files = append(files, f)
 		meta, _ := os.ReadFile(filepath.Join(filepath.Dir(f), receiptName))
 		if bytes.Contains(meta, []byte(key)) || bytes.Contains(meta, []byte(srv.URL)) || !bytes.Contains(meta, []byte(httpArchive)) {
@@ -362,8 +365,8 @@ func TestAuthAndDestinationComposition(t *testing.T) {
 			t.Error("wrong retention result", i)
 		}
 	}
-	for _, typ := range []string{"download", "backup"} {
-		if err := VerifyStored(context.Background(), filepath.Dir(r.Backups), typ, b.TaskID, b.RunID, encrypted); err != nil {
+	for _, typ := range []string{"download"} {
+		if err := VerifyStored(context.Background(), filepath.Dir(r.Archives), typ, b.TaskID, b.RunID, encrypted); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -379,14 +382,16 @@ func TestAuthAndDestinationComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	a = b.action()
-	a.Output = &plan.Output{Type: "file", MaxMB: 1, SaveAs: "private.bwenc"}
-	if v, err := r.Do(context.Background(), a); err != nil || v.File != "private.bwenc" || v.Size != 64 || !strings.Contains(v.Summary, "未解密") {
+	a.Output = &plan.Output{Type: "file", MinBytes: 29, MaxMB: 1, SaveAs: "private.bwenc"}
+	if v, err := r.Do(context.Background(), a); err != nil || v.File != "private.bwenc" || v.Size != 64 {
 		t.Fatal(err, v)
 	}
-	a.Output.Connections = 2
-	if _, err := r.Do(context.Background(), a); err == nil {
-		t.Error("allowed range mixing on signed source")
+	a.Output.Connections, a.Output.ChunkMB = 2, 1
+	a.Output.SaveAs = "second.bin"
+	if result, err := r.Do(context.Background(), a); err != nil || result.Size != 64 || result.Transfer.Mode != "single" {
+		t.Fatal(result, err)
 	}
+
 }
 
 func TestOrdinaryArchiveScopes(t *testing.T) {
@@ -406,7 +411,7 @@ func TestOrdinaryArchiveScopes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		paths = append(paths, filepath.Join(filepath.Dir(r.Backups), v.File))
+		paths = append(paths, filepath.Join(filepath.Dir(r.Archives), v.File))
 	}
 	for i, file := range paths {
 		_, err := os.Stat(file)

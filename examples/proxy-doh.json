@@ -1,0 +1,36 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "SOCKS5 代理和 DoH",
+    "notes": "为单项任务覆盖网络。请替换代理、解析器与目标地址，按需配置引导 IP。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/health",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      },
+      "network": {
+        "proxy": {
+          "mode": "custom",
+          "url": "socks5://127.0.0.1:1080"
+        },
+        "dns": {
+          "mode": "doh",
+          "url": "https://resolver.example.invalid/dns-query",
+          "family": "auto"
+        }
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

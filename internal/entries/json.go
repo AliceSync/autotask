@@ -1,143 +1,21 @@
 package entries
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
-	"io"
-	"strconv"
 	"strings"
 
+	"autotask/internal/jsondata"
 	"autotask/internal/plan"
 )
 
-var unescape = strings.NewReplacer("~1", "/", "~0", "~")
-
-// Lookup interprets a validated JSON Pointer without converting IDs to floats.
-func Lookup(v any, ptr string) (any, bool) {
-	if ptr == "" {
-		return v, true
-	}
-	if ptr[0] != '/' {
-		return nil, false
-	}
-	for _, segment := range strings.Split(ptr[1:], "/") {
-		key := unescape.Replace(segment)
-		switch obj := v.(type) {
-		case map[string]any:
-			var found bool
-			if v, found = obj[key]; !found {
-				return nil, false
-			}
-		case []any:
-			n, err := strconv.Atoi(key)
-			if err != nil || n < 0 || n >= len(obj) || strconv.Itoa(n) != key {
-				return nil, false
-			}
-			v = obj[n]
-		default:
-			return nil, false
-		}
-	}
-	return v, true
-}
-
-func Scalar(v any) (string, bool) {
-	switch x := v.(type) {
-	case string:
-		return x, true
-	case json.Number:
-		return x.String(), true
-	case bool:
-		return strconv.FormatBool(x), true
-	default:
-		return "", false
-	}
-}
-
-type decoder struct {
-	*json.Decoder
-	count int
-}
-
-func (d *decoder) token() (json.Token, error) {
-	d.count++
-	if d.count > MaxTokens {
-		return nil, errSize
-	}
-	v, err := d.Token()
-	if err != nil {
-		return nil, errFormat
-	}
-	return v, nil
-}
-
-// Decode incrementally so deeply nested or duplicate-key documents are
-// rejected before they can be treated as a successful empty poll.
-func (d *decoder) read(depth int) (any, error) {
-	t, err := d.token()
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := t.(json.Delim); !ok {
-		return t, nil
-	}
-	if depth >= MaxDepth {
-		return nil, errSize
-	}
-	var out any
-	switch t {
-	case json.Delim('['):
-		a := []any{}
-		for d.More() {
-			val, e := d.read(depth + 1)
-			if e != nil {
-				return nil, e
-			}
-			a = append(a, val)
-		}
-		out = a
-	case json.Delim('{'):
-		m := make(map[string]any)
-		for d.More() {
-			k, e := d.token()
-			if e != nil {
-				return nil, e
-			}
-			key, ok := k.(string)
-			if !ok {
-				return nil, errFormat
-			}
-			if _, exists := m[key]; exists {
-				return nil, errFormat
-			}
-			val, e := d.read(depth + 1)
-			if e != nil {
-				return nil, e
-			}
-			m[key] = val
-		}
-		out = m
-	default:
-		return nil, errFormat
-	}
-	_, err = d.token() // Decoder.Token enforces matching delimiters.
-	return out, err
-}
-
 func (c *collector) json(raw []byte, p plan.Processor) error {
-	d := decoder{Decoder: json.NewDecoder(bytes.NewReader(raw))}
-	d.UseNumber()
-	root, err := d.read(0)
+	root, err := jsondata.Decode(raw)
 	if err != nil {
 		return err
 	}
-	if _, err := d.Token(); err != io.EOF {
-		return errFormat
-	}
 	standard := p.Type == "feed"
 	if standard {
-		version, _ := Lookup(root, "/version")
+		version, _ := jsondata.Lookup(root, "/version")
 		if version != "https://jsonfeed.org/version/1" && version != "https://jsonfeed.org/version/1.1" {
 			return errFormat
 		}
@@ -146,7 +24,7 @@ func (c *collector) json(raw []byte, p plan.Processor) error {
 	} else {
 		c.Format = "JSON 列表"
 	}
-	list, _ := Lookup(root, p.Items)
+	list, _ := jsondata.Lookup(root, p.Items)
 	rows, ok := list.([]any)
 	if !ok {
 		return errors.New("未找到订阅数组，请检查列表路径")
@@ -160,8 +38,8 @@ func (c *collector) json(raw []byte, p plan.Processor) error {
 				if path == "" {
 					continue
 				}
-				v, _ := Lookup(row, path)
-				if text, ok := Scalar(v); ok && strings.TrimSpace(text) != "" {
+				v, _ := jsondata.Lookup(row, path)
+				if text, ok := jsondata.Scalar(v); ok && strings.TrimSpace(text) != "" {
 					return text
 				}
 			}

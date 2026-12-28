@@ -43,10 +43,10 @@ func VerifyStored(ctx context.Context, base, kind, taskID, runID string, v Resul
 	}
 	var parts []string
 	switch {
-	case kind == "backup" || (kind == "download" && strings.HasPrefix(v.File, "backups/")):
+	case kind == "download" && strings.HasPrefix(v.File, "archives/"):
 		parts = strings.Split(v.File, "/")
-		if len(parts) != 4 || parts[0] != "backups" || parts[1] != taskID || !archiveID.MatchString(taskID) || !archiveID.MatchString(runID) ||
-			!archiveName.MatchString(parts[2]) || !strings.HasSuffix(parts[2], "-"+runID) || (parts[3] != cipherName && (kind == "backup" || parts[3] != payloadName)) {
+		if len(parts) != 4 || parts[0] != "archives" || parts[1] != taskID || !archiveID.MatchString(taskID) || !archiveID.MatchString(runID) ||
+			!archiveName.MatchString(parts[2]) || !strings.HasSuffix(parts[2], "-"+runID) || parts[3] == "" || plan.CheckArchiveName(parts[3]) != nil {
 			return missing
 		}
 	case kind == "download":

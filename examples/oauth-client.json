@@ -1,0 +1,36 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "OAuth 2.0 客户端凭据",
+    "notes": "先向令牌端点发送客户端凭据，再用短期 Bearer 令牌请求业务接口。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/reports",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      },
+      "auth": {
+        "type": "oauth2",
+        "secretRef": "{{secret.CLIENT_SECRET}}",
+        "exchange": {
+          "url": "https://accounts.example.invalid/token",
+          "clientId": "report-client",
+          "grant": "client_credentials",
+          "clientAuth": "basic",
+          "scope": "reports.read"
+        }
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

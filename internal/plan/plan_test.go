@@ -45,6 +45,22 @@ func TestBadSchedule(t *testing.T) {
 		}
 	}
 }
+func TestOnceWireFormat(t *testing.T) {
+	for _, at := range []string{"2031-01-02T01:10:22+24:00", "2031-01-02T01:10:22-01:60",
+		"2031-01-02T1:10:22Z", "2031-01-02T01:10:22,354Z", "2031-01-02T01:10:22.0123456789Z",
+		"2031-02-29T01:10:22.02Z"} {
+		if _, err := (Trigger{Type: "once", At: at}).Parse(); err == nil {
+			t.Errorf("accepted %s", at)
+		}
+	}
+	for _, at := range []string{"2031-01-02T01:10:22.001+05:45", "2031-01-02T00:00:00.123456789Z", "2031-11-02T01:30:00-05:00"} {
+		s, err := (Trigger{Type: "once", At: at}).Parse()
+		if err != nil || !s.at.Equal(instant(at)) {
+			t.Error(at, err)
+		}
+	}
+}
+
 func TestAdvance(t *testing.T) {
 	now := time.Now()
 	s, _ := (Trigger{Type: "interval", Every: 60}).Parse()

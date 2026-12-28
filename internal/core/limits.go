@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"path/filepath"
+	"time"
 
 	"autotask/internal/run"
 )
@@ -43,9 +44,21 @@ func chooseLimits(saved *Limits, override Limits) (Limits, error) {
 	return l, l.validate()
 }
 
-func OpenWithLimits(dir string, override Limits, exec, private bool) (*Engine, error) {
-	r := run.Runner{AllowExec: exec, AllowPrivate: private, Downloads: filepath.Join(dir, "downloads"), Backups: filepath.Join(dir, "backups")}
-	return startEngine(dir, override, r)
+// Concurrency overrides are temporary. The three permission flags supply
+// defaults only for switches that have never been set on this instance.
+type Options struct {
+	Limits          Limits
+	AllowExec       bool
+	AllowPrivate    bool
+	AllowLocalProxy bool
+}
+
+func Open(dir string, o Options) (*Engine, error) {
+	r := run.Runner{
+		AllowExec: o.AllowExec, AllowPrivate: o.AllowPrivate, AllowLocalProxy: o.AllowLocalProxy,
+		Downloads: filepath.Join(dir, "downloads"), Archives: filepath.Join(dir, "archives"),
+	}
+	return startEngine(dir, o.Limits, r)
 }
 func (e *Engine) SetLimits(v Limits) (Limits, error) {
 	if err := v.validate(); err != nil {
@@ -75,10 +88,14 @@ func (j *job) isDownload() bool {
 // A blocked file transfer must not reserve a worker or strand smaller
 // non-download jobs behind it. In-flight work drains on a limit reduction.
 func (e *Engine) nextJob() *job {
-	if e.running >= e.limits.Workers {
+	if e.running >= e.limits.Workers || e.fault && !e.closing {
 		return nil
 	}
+	now := time.Now()
 	for i, j := range e.queue {
+		if j.retryAt.After(now) && j.ctx.Err() == nil {
+			continue
+		}
 		if j.isDownload() && e.downloading >= e.limits.Downloads {
 			continue
 		}
@@ -95,8 +112,21 @@ func (e *Engine) nextJob() *job {
 }
 
 func (e *Engine) liveRecord(rec Record) Record {
+	rec.Notifications = rec.Notifications.clone()
+	rec.Started, rec.Ended = copyValue(rec.Started), copyValue(rec.Ended)
+	rec.Result.Subscription = copyValue(rec.Result.Subscription)
+	rec.Result.ExitCode = copyValue(rec.Result.ExitCode)
+	rec.Result.Transfer = copyValue(rec.Result.Transfer)
+	if rec.RetryLog != nil {
+		log := append(RetryLog(nil), (*rec.RetryLog)...)
+		rec.RetryLog = &log
+	}
 	if j := e.active[rec.TaskID]; j != nil && j.id == rec.ID && rec.Ended == nil {
 		rec.Result.Transfer = j.progress.Snapshot()
+		if !j.retryAt.IsZero() {
+			when := j.retryAt
+			rec.RetryAt = &when
+		}
 	}
 	return rec
 }

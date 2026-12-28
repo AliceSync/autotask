@@ -1,5 +1,5 @@
 {
-  "format": "autotask/v2",
+  "format": "autotask/v3",
   "task": {
     "name": "接口响应归档",
     "notes": "每晚保存独立版本和校验清单。请先核对服务和磁盘容量。",

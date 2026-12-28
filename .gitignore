@@ -1,31 +1,48 @@
+# Build and test output
 /bin/
 /dist/
-/data/
-/.autotask/
 /autotask
 /autotask-utls
 *.test
 *.out
 *.log
 *.tmp
-.env
-.env.*
-*.har
-*.key
-*.pem
-*.token
-*.local.json
-.DS_Store
-.idea/
-.vscode/
-*.journal
+
+# Instance state, exports and transfers
+/data/
+/.autotask/
 state.json
 instance.lock
-downloads/
+*.journal
 .write-*
 autotask-*.json
-backups/
-*.bwenc
+downloads/
+archives/
 .resume-*
 .part-*
 receipt.json
+*.bwenc
+
+# Credentials and local overrides
+.env
+.env.*
+*.key
+*.pem
+*.token
+*.p12
+*.pfx
+*.local.json
+
+# Captures and requests (only the public fixture is shipped)
+*.har
+*.har.gz
+*.pcap
+*.pcapng
+*.curl
+*.http
+!/examples/request.http
+
+# Local editor files
+.DS_Store
+.idea/
+.vscode/

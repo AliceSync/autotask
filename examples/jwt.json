@@ -1,0 +1,35 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "动态签发 JWT",
+    "notes": "生成 5 分钟有效的 HS256 令牌，自动添加 iat、exp 和随机 jti。可改用 PEM 签名。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/metrics",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      },
+      "auth": {
+        "type": "jwt",
+        "secretRef": "{{secret.SIGNING_KEY}}",
+        "jwt": {
+          "algorithm": "HS256",
+          "ttl": 300,
+          "unique": true,
+          "claims": "{\"iss\":\"scheduler\",\"aud\":\"reports\"}"
+        }
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

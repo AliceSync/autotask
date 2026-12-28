@@ -1,0 +1,30 @@
+{
+  "format": "autotask/v3",
+  "task": {
+    "name": "查询参数密钥",
+    "notes": "发送前把密钥写入 api_key 参数。接收方可能记录查询串，优先使用请求头。",
+    "enabled": false,
+    "trigger": {
+      "type": "manual"
+    },
+    "action": {
+      "type": "http",
+      "request": {
+        "method": "GET",
+        "url": "https://example.invalid/reports",
+        "expect": "200"
+      },
+      "output": {
+        "type": "response"
+      },
+      "auth": {
+        "type": "query",
+        "secretRef": "{{secret.API_KEY}}",
+        "parameter": "api_key"
+      }
+    },
+    "policy": {
+      "timeout": 60
+    }
+  }
+}

@@ -41,6 +41,15 @@ func (s Spec) SecretNames() []string {
 	var fields []string
 	if b := s.Action.Auth; b != nil {
 		fields = append(fields, b.SecretRef)
+		if b.Exchange != nil {
+			fields = append(fields, b.Exchange.RefreshRef)
+		}
+		if b.AWS != nil {
+			fields = append(fields, b.AWS.AccessRef, b.AWS.SessionRef)
+		}
+	}
+	if id := s.Action.Identity; id != nil {
+		fields = append(fields, id.CertRef, id.KeyRef)
 	}
 	if r := s.Action.Request; r != nil {
 		fields = append(fields, r.Body)
@@ -140,9 +149,22 @@ func (s Spec) Render(v Variables) (Action, error) {
 	}
 	a := s.Action
 	if a.Auth != nil {
-		b := *a.Auth
+		b := a.Auth.clone()
 		b.Value = expand(b.SecretRef)
+		if b.Exchange != nil {
+			b.Exchange.Refresh = expand(b.Exchange.RefreshRef)
+		}
+		if b.AWS != nil {
+			b.AWS.Access = expand(b.AWS.AccessRef)
+			b.AWS.Session = expand(b.AWS.SessionRef)
+		}
 		a.Auth = &b
+	}
+	if a.Identity != nil {
+		id := *a.Identity
+		id.Cert = expand(id.CertRef)
+		id.Key = expand(id.KeyRef)
+		a.Identity = &id
 	}
 	if a.Output != nil {
 		out := *a.Output
@@ -171,14 +193,14 @@ func (s Spec) Render(v Variables) (Action, error) {
 	}
 	if a.Request != nil {
 		r := *a.Request
-		if a.Destination() == "archive" && !a.Signed() {
+		if a.Destination() == "archive" {
 			// Bind rotation to the unexpanded request and key references.
 			// Never put a secret value (or a hash of it) in the receipt.
 			params := make(map[string]string, len(s.Params))
 			for name := range s.Params {
 				params[name] = values[name]
 			}
-			profile, _ := json.Marshal([]any{s.Action.Request, s.Action.Auth, params})
+			profile, _ := json.Marshal([]any{s.Action.Request, s.Action.Auth, s.Action.Identity, params})
 			r.ArchiveScope = fmt.Sprintf("%x", sha256.Sum256(profile))
 		}
 		r.Extract = s.Policy.JSONPointer
@@ -196,8 +218,19 @@ func (s Spec) Render(v Variables) (Action, error) {
 			}
 		}
 		if problem == nil {
-			if _, err := CheckURL(r.URL); err != nil {
+			target, err := CheckURL(r.URL)
+			if err != nil {
 				return Action{}, err
+			}
+			if b := a.Auth; b != nil && b.Signing != nil && b.Signing.ClockPath != "" {
+				if _, err := b.Signing.ClockURL(target); err != nil {
+					return Action{}, err
+				}
+			}
+			if a.Destination() == "archive" {
+				if err := CheckArchiveName(a.Output.SaveAs); err != nil {
+					return Action{}, err
+				}
 			}
 			if a.Destination() == "file" {
 				if err := CheckFilename(a.Output.SaveAs); err != nil {

@@ -7,46 +7,6 @@ import (
 	"time"
 )
 
-func TestWireMigration(t *testing.T) {
-	for _, v := range []struct{ raw, output string }{
-		{`{"type":"download","request":{"url":"https://example.invalid/p","saveAs":"{{date}}.bin","connections":4,"partRetries":3,"maxMB":166,"replace":true}}`, "file"},
-		{`{"type":"backup","backup":{"server":"https://example.invalid/vault/","secretRef":"{{secret.API}}","keep":7}}`, "archive"},
-		{`{"type":"http","request":{"url":"https://example.invalid/p"}}`, "response"},
-	} {
-		s := Spec{Name: "test"}
-		if err := json.Unmarshal([]byte(v.raw), &s.Action); err != nil {
-			t.Fatal(err)
-		}
-		s.Defaults()
-		if err := s.Validate(); err != nil {
-			t.Fatal(err)
-		}
-		if s.Action.Destination() != v.output || s.Action.Type != "http" {
-			t.Fatal("old type escaped")
-		}
-		data, err := json.Marshal(s.Action)
-		if err != nil || strings.Contains(string(data), `"type":"backup"`) || strings.Contains(string(data), `"type":"download"`) {
-			t.Fatal(string(data))
-		}
-		var next Action
-		if err = json.Unmarshal(data, &next); err != nil {
-			t.Fatal(err)
-		}
-		if v.output == "file" && (next.Output.MaxMB != 166 || !next.Output.Replace || next.Output.Connections != 4 || next.Output.PartRetries != 3) {
-			t.Fatal("lost file options")
-		}
-		if v.output == "archive" && (!next.Signed() || next.Output.Keep != 7 || next.Request.URL != "https://example.invalid/vault/api/backup") {
-			t.Fatal("wrong signature adapter")
-		}
-	}
-	for _, bad := range []string{`{"type":"backup","backup":{"server":"https://example.invalid","signingKey":"oops"}}`, `{"type":"download","request":{"url":"http://example.invalid","bad":"oops"}}`, `{"type":"http","request":{"url":"https://x"},"auth":{"type":"bearer","value":"raw"}}`, `{"type":"download","output":{"type":"file"}}`} {
-		var a Action
-		if json.Unmarshal([]byte(bad), &a) == nil {
-			t.Error(bad)
-		}
-	}
-}
-
 func TestNetworkComposition(t *testing.T) {
 	p := Spec{Name: "订阅", Action: Action{Type: "http", Request: &Request{URL: "https://example.invalid/feed"}, Auth: &Auth{Type: "header", Header: "X-Key", SecretRef: "{{secret.TEST}}"}, Processor: &Processor{Type: "feed"}, Output: &Output{Type: "inbox"}}, Policy: Policy{SuccessData: "count", SuccessEvent: "items.new"}}
 	p.Defaults()
